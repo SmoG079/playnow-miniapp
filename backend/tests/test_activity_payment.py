@@ -10,7 +10,7 @@ from app.models.models import User, MatchPost, MatchRegistration, BookingOrder, 
 from app.schemas.schemas import PostCreate, PostUpdate, RegisterPostRequest, ReviewRegistrationRequest
 from app.schemas.tournament import TournamentCreate, TournamentConfig, RegistrationCommand, ReviewCommand, ReasonCommand, DrawCommand
 from app.services import post_payments, tournament_lifecycle as life, payment_callback
-from tests.test_tournaments import db
+from tests.test_tournaments import db, draw_at_cutoff
 
 
 async def post(db, method='offline', fee=36, approval=False, capacity=3):
@@ -174,7 +174,7 @@ async def test_offline_tournament_admission_draw_and_cancel_without_orders(db,mo
         if life.eligible(attendee): attendee.checked_in_at=life.now()
     await db.flush()
     await tournaments.close_registration(tid,owner,db)
-    await tournaments.create_draw(tid,DrawCommand(expected_version=0,idempotency_key='offline-draw'),owner,db)
+    await draw_at_cutoff(tid,DrawCommand(expected_version=0,idempotency_key='offline-draw'),owner,db)
 
 
 @pytest.mark.asyncio

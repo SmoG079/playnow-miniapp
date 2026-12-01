@@ -7,7 +7,7 @@ from app.api.v1 import users, posts, tournaments
 from app.models.models import User, UserRole, ClubMember, MatchPost, BookingOrder, OrderStatus, TournamentRegistration
 from app.schemas.schemas import PostCreate
 from app.schemas.tournament import TournamentCreate, ReasonCommand
-from tests.test_tournaments import db, event, register
+from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 POST = dict(title="约球", preferred_date=f"{TEST_YEAR}-11-01", preferred_start="09:00", preferred_end="11:00", max_players=3, price=0)
 TOURNAMENT = dict(title="比赛", club_id=1, address="网球公园", max_participants=8, start_time=f"{TEST_YEAR}-11-01T09:00:00+08:00", end_time=f"{TEST_YEAR}-11-01T17:00:00+08:00")
@@ -139,7 +139,7 @@ async def test_regular_creator_can_manage_draw_results_and_cancel_but_other_user
     await tournaments.update_tournament(tid,req,owner,db)
     for uid in (3,4): await register(db,tid,uid)
     await tournaments.close_registration(tid,owner,db)
-    await tournaments.create_draw(tid,DrawCommand(idempotency_key='regular-creator-draw'),owner,db)
+    await draw_at_cutoff(tid,DrawCommand(idempotency_key='regular-creator-draw'),owner,db)
     await tournaments.publish_draw(tid,VersionCommand(expected_version=1),owner,db)
     match=(await tournaments.get_tournament(tid,owner,db))['matches'][0]
     await tournaments.record_result(tid,match['id'],ResultCommand(expected_version=1,winner_id=match['team_a_id'],score='6:4'),owner,db)

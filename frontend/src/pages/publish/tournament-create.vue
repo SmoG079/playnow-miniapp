@@ -161,6 +161,7 @@ onLoad(async (q) => {
     lockDiscipline.value = registrationCount.value > 0 && !!existing.config;
     utrLocked.value = registrationCount.value > 0;
     form.utr_certified = !!existing.utr_certified;
+    cfg.checkin_required = !!existing.config?.checkin_required;
     lockFee.value = existing.registrations.length > 0;
   }
   const draft = readTournamentDraft(draftOwner, editId.value);
@@ -503,7 +504,9 @@ async function save() {
             '报名高级设置 · ' +
             (cfg.approval_required ? '需审核' : '免审核') +
             ' · ' +
-            (cfg.waitlist_enabled ? '开启候补' : '无候补')
+            (cfg.waitlist_enabled ? '开启候补' : '无候补') +
+            ' · ' +
+            (cfg.checkin_required ? '需签到' : '免签到')
           "
           ><view id="advanced">
             <view class="switch-row"
@@ -512,6 +515,9 @@ async function save() {
             ><view class="switch-row"
               ><view>开启候补<FieldHelp title="候补" content="随机搭档和单打比赛名额满后可以候补，递补后按要求完成付款。固定搭档请选择可用队伍空位。" /></view
               ><wd-switch v-model="cfg.waitlist_enabled" /></view
+            ><view class="switch-row"
+              ><view>需要签到<FieldHelp title="比赛签到" content="开启后，选手须在开赛前 30 分钟开放签到后完成签到，组织者才能抽签。关闭时，正式名额满员即可直接抽签。" /></view>
+              <wd-switch v-model="cfg.checkin_required" /></view
             ><view class="switch-row"
               ><view>参与者不分组展示</view
               ><wd-switch v-model="cfg.ungrouped_display"

@@ -106,6 +106,25 @@ def eligible(r):
     )
 
 
+def cancellation_deadline(t):
+    return t.cancellation_deadline or t.start_time - timedelta(hours=1)
+
+
+def checkin_required(t):
+    return (t.config or {}).get("checkin_required") is True
+
+
+def can_draw_early(t, registrations):
+    return (
+        bool(t.config)
+        and _v(t.status) == "open"
+        and not t.roster_frozen
+        and not checkin_required(t)
+        and bool(t.max_participants)
+        and sum(eligible(r) for r in registrations) >= t.max_participants
+    )
+
+
 def group_capacity(t, group):
     cfg = config(t) if t.config else TournamentConfig()
     if group < 0 or group > cfg.group_count:

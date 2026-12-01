@@ -384,7 +384,10 @@ async def apply_request(db, t, req):
     if req.auto_title:
         local = req.start_time + timedelta(hours=8)
         t.title = f"{local:%Y-%m-%d} 网球比赛"
-    t.config = req.config.model_dump() if req.config else None
+    config = req.config.model_dump() if req.config else None
+    if config is not None and "checkin_required" not in req.config.model_fields_set:
+        config["checkin_required"] = life.checkin_required(t)
+    t.config = config
     t.cover_image = req.images[0] if req.images else req.cover_image
 
 
@@ -553,12 +556,17 @@ async def get_tournament(
         if venue:
             data.update(city=venue.city, address=venue.address, location_name=venue.name, latitude=venue.latitude, longitude=venue.longitude)
     data.update((await organizer_profiles(db, [t.id])).get(t.id, {}))
+    cancellation_deadline = life.cancellation_deadline(t)
+    data["cancellation_deadline"] = cancellation_deadline
+    data["draw_locked_until"] = cancellation_deadline if not t.draw_version and life.now() < cancellation_deadline else None
+    data["checkin_required"] = life.checkin_required(t)
     data["checkin_open"] = checkin_open(t)
+    data["can_draw_early"] = bool(manage and life.can_draw_early(t, (r for r, *_ in rows)))
     data["registration_count"] = sum(
         _v(r.status) != "cancelled" and r.admission not in ("cancelled", "expired", "rejected")
         for r, *_ in rows
     )
-    data["unchecked_count"] = sum(life.eligible(r) and not r.checked_in_at for r, *_ in rows)
+    data["unchecked_count"] = sum(life.eligible(r) and not r.checked_in_at for r, *_ in rows) if data["checkin_required"] else 0
     data["auto_title"] = t.auto_title
     data["organizer_user_id"] = t.user_id
     data["organizer_public_id"] = public_user_id(t.user_id) if t.user_id else None
@@ -738,7 +746,7 @@ async def get_draw(
 
 
 def checkin_open(t):
-    return (_v(t.status) in ("open", "ongoing")
+    return (life.checkin_required(t) and _v(t.status) in ("open", "ongoing")
             and t.start_time - timedelta(minutes=30) <= life.now())
 
 
@@ -765,6 +773,8 @@ async def check_in(ident: int, registration_id: int, user: User = Depends(get_cu
         raise HTTPException(404, "报名不存在")
     if r.user_id != user.id:
         await admin(db, t, user)
+    if not life.checkin_required(t):
+        raise HTTPException(409, "本赛事未启用签到")
     if not life.eligible(r) or _v(t.status) not in ("open", "ongoing"):
         raise HTTPException(409, "仅有效已确认报名可以签到")
     if r.checked_in_at:
@@ -902,7 +912,7 @@ async def cancel_registration(
         return {"msg": "ok"}
     if not manage and (
         t.roster_frozen
-        or life.now() >= (t.cancellation_deadline or t.start_time - timedelta(hours=1))
+        or life.now() >= life.cancellation_deadline(t)
     ):
         raise HTTPException(409, "已超过自助取消截止时间，请联系管理员")
     if t.draw_version:
@@ -1188,7 +1198,10 @@ async def create_draw(
         return {"version": prior.version}
     if _v(t.status) in ("cancelled", "finished"):
         raise HTTPException(409, "赛事已结束或取消")
-    if not t.roster_frozen:
+    if not t.draw_version and life.now() < life.cancellation_deadline(t):
+        raise HTTPException(409, "自助取消及退款截止后才能抽签")
+    freeze_on_draw = req.stage == "initial" and not t.draw_version and life.can_draw_early(t, regs)
+    if not t.roster_frozen and not freeze_on_draw:
         raise HTTPException(409, "请先关闭报名并冻结名单")
     if req.expected_version != t.draw_version:
         raise HTTPException(409, "签表版本已变化，请刷新")
@@ -1206,7 +1219,7 @@ async def create_draw(
         and (not req.reason.strip() or (played and not req.archive_results))
     ):
         raise HTTPException(409, "重抽须填写原因；已有结果时须明确确认归档旧结果")
-    if any(life.eligible(r) and not r.checked_in_at for r in regs):
+    if life.checkin_required(t) and any(life.eligible(r) and not r.checked_in_at for r in regs):
         raise HTTPException(409, "请先完成全部参赛者签到，再抽签")
     seed = secrets.token_hex(16)
     snapshot = {}
@@ -1318,6 +1331,10 @@ async def create_draw(
     from app.services import tournament_adjustment as adjustment
     d.snapshot = dict(d.snapshot, positions=adjustment.initial_positions(groups, rows))
     await persist_matches(db, d, rows)
+    if freeze_on_draw:
+        t.registration_closed = True
+        t.roster_frozen = True
+        life.audit(db, t, user, "roster_frozen", {"source": "full_draw"})
     t.draw_version = d.version
     if req.publish:
         d.published_at = life.now()

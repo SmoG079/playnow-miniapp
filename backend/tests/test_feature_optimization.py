@@ -12,7 +12,7 @@ from app.schemas.tournament import DrawCommand, DrawAdjustCommand, VersionComman
 from app.models.models import User, UserRole, ClubMember, Venue, Notification, Tournament
 from app.api.v1 import tournaments as api
 from app.api.v1.venues import PricePreviewRequest, price_preview_for_club
-from tests.test_tournaments import db, event, register
+from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
 def test_ordered_combined_recurring_prices_and_month_end():
@@ -97,7 +97,7 @@ async def test_adjust_draw_keeps_teams_public_version_and_idempotence(db,discipl
     tid,admin=await event(db,people,TournamentConfig(discipline=discipline, pairing="random" if discipline != "singles" else None))
     for uid in range(2,people+2):await register(db,tid,uid,gender='male' if uid%2==0 else 'female')
     await api.close_registration(tid,admin,db)
-    await api.create_draw(tid,DrawCommand(expected_version=0,idempotency_key='first-draw'),admin,db)
+    await draw_at_cutoff(tid,DrawCommand(expected_version=0,idempotency_key='first-draw'),admin,db)
     await api.publish_draw(tid,VersionCommand(expected_version=1),admin,db)
     before=await api.get_tournament(tid,admin,db)
     assert before['can_adjust_draw']
@@ -126,7 +126,7 @@ async def test_creator_does_not_gain_adjust_permission(db):
     tid,admin=await event(db,4)
     for uid in range(2,6):await register(db,tid,uid)
     await api.close_registration(tid,admin,db)
-    await api.create_draw(tid,DrawCommand(expected_version=0,idempotency_key='initial-draw'),admin,db)
+    await draw_at_cutoff(tid,DrawCommand(expected_version=0,idempotency_key='initial-draw'),admin,db)
     detail=await api.get_tournament(tid,admin,db)
     admin.role=UserRole.user
     assert (await api.get_tournament(tid,admin,db))['can_manage']
@@ -199,7 +199,7 @@ async def test_reopen_before_draw_recovers_insufficient_frozen_roster(db):
     await register(db,tid,3)
     await api.close_registration(tid,admin,db)
     assert (await api.get_tournament(tid,admin,db))['draw_block_reason']==''
-    await api.create_draw(tid,DrawCommand(expected_version=0,idempotency_key='recovered-roster'),admin,db)
+    await draw_at_cutoff(tid,DrawCommand(expected_version=0,idempotency_key='recovered-roster'),admin,db)
     with pytest.raises(HTTPException) as denied:await api.reopen_registration(tid,admin,db)
     assert denied.value.status_code==409
 

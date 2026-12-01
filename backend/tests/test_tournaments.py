@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 import pytest_asyncio
 from contextlib import asynccontextmanager
+from unittest.mock import patch
 from app.services import activity_ids
 from sqlalchemy import BigInteger, select
 from sqlalchemy.ext.compiler import compiles
@@ -89,6 +90,14 @@ async def register(db, tid, uid, **kwargs):
     return result
 
 
+async def draw_at_cutoff(tid, req, user, db):
+    """Run draw-related fixtures once self-service cancellation has closed."""
+    event = await db.get(Tournament, tid)
+    at = max(life.now(), life.cancellation_deadline(event))
+    with patch.object(life, "now", return_value=at):
+        return await api.create_draw(tid, req, user, db)
+
+
 @pytest.mark.asyncio
 async def test_update_after_signup_resizes_teams_without_moving_registrations(db):
     config = TournamentConfig(discipline="doubles", pairing="fixed")
@@ -119,7 +128,7 @@ async def test_group_results_produce_shared_overall_places_only_after_completion
     for uid, group in ((2, 1), (3, 1), (4, 2), (5, 2)):
         await register(db, tid, uid, requested_group=group)
     await api.close_registration(tid, owner, db)
-    await api.create_draw(tid, DrawCommand(idempotency_key="shared-places", publish=True), owner, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="shared-places", publish=True), owner, db)
     detail = await api.get_tournament(tid, None, db)
     assert detail["overall_rankings"] == []
     first = detail["matches"][0]
@@ -141,8 +150,8 @@ async def test_six_player_bracket_privacy_idempotence_progression(db):
         await register(db, tid, uid)
     await api.close_registration(tid, admin, db)
     req = DrawCommand(idempotency_key="stable-key", expected_version=0)
-    first = await api.create_draw(tid, req, admin, db)
-    assert (await api.create_draw(tid, req, admin, db)) == {"version": first["version"]}
+    first = await draw_at_cutoff(tid, req, admin, db)
+    assert (await draw_at_cutoff(tid, req, admin, db)) == {"version": first["version"]}
     public = await api.get_tournament(tid, None, db)
     assert public["matches"] == [] and public["teams"] == []
     assert all(
@@ -408,9 +417,9 @@ async def test_non_admin_cannot_draw_and_version_conflict(db):
     for uid in (2, 3):
         await register(db, tid, uid)
     await api.close_registration(tid, admin, db)
-    await api.create_draw(tid, DrawCommand(idempotency_key="initial-key"), admin, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="initial-key"), admin, db)
     with pytest.raises(HTTPException) as err:
-        await api.create_draw(
+        await draw_at_cutoff(
             tid,
             DrawCommand(
                 idempotency_key="another-key", expected_version=0, reason="调整"
@@ -431,7 +440,7 @@ async def test_combination_stage_redraw_and_history(db):
     for uid in range(2, 10):
         await register(db, tid, uid)
     await api.close_registration(tid, admin, db)
-    await api.create_draw(tid, DrawCommand(idempotency_key="combo-initial"), admin, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="combo-initial"), admin, db)
     await api.publish_draw(tid, VersionCommand(expected_version=1), admin, db)
     for m in (await api.get_tournament(tid, admin, db))["matches"]:
         await api.record_result(
@@ -445,7 +454,7 @@ async def test_combination_stage_redraw_and_history(db):
             admin,
             db,
         )
-    await api.create_draw(
+    await draw_at_cutoff(
         tid,
         DrawCommand(
             idempotency_key="combo-knockout", expected_version=1, stage="knockout"
@@ -463,13 +472,13 @@ async def test_combination_stage_redraw_and_history(db):
                 != teams[m["team_b_id"]]["origin_group"]
             )
     with pytest.raises(HTTPException):
-        await api.create_draw(
+        await draw_at_cutoff(
             tid,
             DrawCommand(idempotency_key="rollback-initial", expected_version=2),
             admin,
             db,
         )
-    await api.create_draw(
+    await draw_at_cutoff(
         tid,
         DrawCommand(
             idempotency_key="redraw-knockout",
@@ -503,7 +512,7 @@ async def test_schedule_conflict_and_downstream_reset(db):
     for uid in range(2, 6):
         await register(db, tid, uid)
     await api.close_registration(tid, admin, db)
-    await api.create_draw(tid, DrawCommand(idempotency_key="schedule-test"), admin, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="schedule-test"), admin, db)
     await api.publish_draw(tid, VersionCommand(expected_version=1), admin, db)
     ms = (await api.get_tournament(tid, admin, db))["matches"]
     with pytest.raises(HTTPException):
@@ -606,7 +615,7 @@ async def test_default_payment_gate_and_mixed_gender_capacity(db, monkeypatch):
     assert rows[2].admission == "waitlisted"
     await api.close_registration(tid, admin, db)
     with pytest.raises(HTTPException):
-        await api.create_draw(
+        await draw_at_cutoff(
             tid, DrawCommand(idempotency_key="unbalanced-mixed"), admin, db
         )
 
@@ -862,7 +871,7 @@ async def test_selected_groups_survive_live_redraw_and_personal_records(db):
     for uid in range(2, 10):
         await register(db, tid, uid, requested_group=1 if uid < 6 else 2)
     await api.close_registration(tid, admin, db)
-    await api.create_draw(
+    await draw_at_cutoff(
         tid, DrawCommand(idempotency_key="chosen-group-first", publish=True), admin, db
     )
     original = await api.get_tournament(tid, admin, db)
@@ -877,7 +886,7 @@ async def test_selected_groups_survive_live_redraw_and_personal_records(db):
         db,
     )
     with pytest.raises(HTTPException):
-        await api.create_draw(
+        await draw_at_cutoff(
             tid,
             DrawCommand(
                 idempotency_key="unsafe-new-draw",
@@ -887,7 +896,7 @@ async def test_selected_groups_survive_live_redraw_and_personal_records(db):
             admin,
             db,
         )
-    await api.create_draw(
+    await draw_at_cutoff(
         tid,
         DrawCommand(
             idempotency_key="archive-new-draw",
@@ -961,7 +970,7 @@ async def test_auto_players_fill_selected_mixed_groups(db):
     ):
         await register(db, tid, uid, requested_group=g, gender=gender)
     await api.close_registration(tid, admin, db)
-    await api.create_draw(
+    await draw_at_cutoff(
         tid, DrawCommand(idempotency_key="mixed-group-fill", publish=True), admin, db
     )
     detail = await api.get_tournament(tid, admin, db)
@@ -997,7 +1006,7 @@ async def test_provisional_real_opponents_are_not_formal_draws(db):
     records = await my_tournaments(1, 20, await db.get(User, 2), db)
     assert records.items[0]["provisional"] and records.items[0]["my_draw"]["matches"]
     await api.close_registration(tid, admin, db)
-    await api.create_draw(
+    await draw_at_cutoff(
         tid, DrawCommand(idempotency_key="formal-from-preview", publish=True), admin, db
     )
     records = await my_tournaments(1, 20, await db.get(User, 2), db)

@@ -7,7 +7,7 @@ from app.models.models import Activity, MatchPost, MatchRegistration, Registrati
 from app.api.v1 import posts, tournaments, users
 from app.schemas.schemas import RegisterPostRequest
 from app.schemas.tournament import RegistrationCommand
-from tests.test_tournaments import db, event
+from tests.test_tournaments import db, event, draw_at_cutoff
 from tests.test_discovery import listing
 from app.services.activity_discovery import list_activities
 
@@ -79,7 +79,7 @@ async def test_public_results_refresh_only_from_published_draw(db):
     tid,owner=await event(db,2)
     for uid in (2,3): await register(db,tid,uid)
     await tournaments.close_registration(tid,owner,db)
-    await tournaments.create_draw(tid,DrawCommand(idempotency_key='visibility-draw',expected_version=0),owner,db)
+    await draw_at_cutoff(tid,DrawCommand(idempotency_key='visibility-draw',expected_version=0),owner,db)
     t=await db.get(Tournament,tid);t.city='南京市'
     args=dict(db=db,city='南京市',page=1,page_size=20,lat=None,lng=None,sort_by='date_asc')
     assert (await list_activities(activity_type='tournament',**args))['items'][0]['result_summary'] is None

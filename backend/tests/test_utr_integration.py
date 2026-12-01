@@ -16,7 +16,7 @@ from app.models.models import Tournament, TournamentRegistration, User, UtrConne
 from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
-from tests.test_tournaments import db, event, register
+from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ async def test_certified_doubles_require_consent_and_confirm_each_player_once(db
         assert participant.utr_player_id == str(uid+100)
         assert participant.utr_authorized_at is not None
     await tournaments.close_registration(tid, organizer, db)
-    await tournaments.create_draw(tid, DrawCommand(idempotency_key="utr-doubles", expected_version=0), organizer, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="utr-doubles", expected_version=0), organizer, db)
     await tournaments.publish_draw(tid, VersionCommand(expected_version=1), organizer, db)
     match, = (await tournaments.get_tournament(tid, organizer, db))["matches"]
     req = ResultCommand(expected_version=1, winner_id=match["team_b_id"], score="4:6 6:7",

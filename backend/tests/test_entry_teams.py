@@ -6,7 +6,7 @@ from app.api.v1 import tournaments as api, messages, posts
 from app.models.models import User, TournamentRegistration, Activity, MatchPost, MatchRegistration
 from app.schemas.tournament import TournamentConfig, RegistrationCommand, DrawCommand, ReasonCommand, ReviewCommand
 from app.services import tournament_lifecycle as life, tournament_entries as entries
-from tests.test_tournaments import db, event, register
+from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
 def test_doubles_pairing_policy_is_required():
@@ -30,7 +30,7 @@ async def test_fixed_roster_created_empty_and_draw_preserves_selected_teams(db, 
     await api.close_registration(tid, admin, db)
     async def no_pairing(*args, **kwargs): raise AssertionError("draw must not assign seats")
     monkeypatch.setattr(entries, "claim", no_pairing)
-    await api.create_draw(tid, DrawCommand(idempotency_key="entry-team-draw", publish=True), admin, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="entry-team-draw", publish=True), admin, db)
     detail = await api.get_tournament(tid, None, db)
     assert {frozenset(t["user_ids"]) for t in detail["teams"]} == before
     assert len(detail["entry_teams"]) == 4
@@ -47,7 +47,7 @@ async def test_unfinished_team_blocks_draw_and_fixed_seat_cannot_be_stolen(db):
     assert error.value.status_code == 409
     await api.close_registration(tid, admin, db)
     with pytest.raises(HTTPException, match="尚未组队完成"):
-        await api.create_draw(tid, DrawCommand(idempotency_key="incomplete-team"), admin, db)
+        await draw_at_cutoff(tid, DrawCommand(idempotency_key="incomplete-team"), admin, db)
 
 
 @pytest.mark.asyncio

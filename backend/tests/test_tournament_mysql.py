@@ -81,6 +81,7 @@ async def test_mysql_serializes_last_seat_and_draw_versions(operation, monkeypat
                     title="并发测试",
                     start_time=datetime.utcnow() + timedelta(days=1),
                     end_time=datetime.utcnow() + timedelta(days=2),
+                    cancellation_deadline=datetime.utcnow() - timedelta(minutes=1) if operation == "draw" else None,
                     max_participants=4 if operation == "entry-seat" else 2,
                     config=TournamentConfig(discipline="doubles", pairing="fixed") if operation == "entry-seat" else TournamentConfig(),
                 ),

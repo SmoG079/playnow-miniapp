@@ -225,6 +225,7 @@ const registrationDeadlinePassed = computed(() => {
   const event = t.value;
   return !!event && Date.now() >= new Date(utcInput(event.registration_deadline || event.start_time)).getTime();
 });
+const requiresCheckin = computed(() => t.value?.checkin_required ?? t.value?.config?.checkin_required ?? true);
 const registrationLocked = computed(() => !!t.value?.roster_frozen || !!t.value?.registration_closed || registrationDeadlinePassed.value);
 const cancelUnavailableReason = computed(() => {
   const event = t.value;
@@ -279,6 +280,8 @@ function scheduleRefresh() {
   refreshTimer = undefined;
   const delay = tournamentPollDelay(t.value);
   if (!visible || !id.value || delay === null) return;
+  const lockedUntil = t.value?.can_manage && t.value.draw_locked_until;
+  const untilDraw = lockedUntil ? Date.parse(utcInput(lockedUntil)) - Date.now() : 0;
   refreshTimer = setTimeout(async () => {
     if (!visible) return;
     if (busy.value || refreshing || adjustingDraw.value) { scheduleRefresh(); return; }
@@ -288,7 +291,7 @@ function scheduleRefresh() {
     } finally {
       refreshing = false;
     }
-  }, delay);
+  }, untilDraw > 0 ? Math.min(delay, untilDraw + 100) : delay);
 }
 onShow(() => {
   stopRefresh();
@@ -493,6 +496,7 @@ async function draw(stage = "initial") {
   if(stage === "initial" && drawBlockReason(t.value)) {
     uni.showModal({title:"暂不能抽签",content:drawBlockReason(t.value),showCancel:false});return;
   }
+  if (t.value?.can_draw_early && !t.value.roster_frozen && !(await confirm("正式报名已满。生成签表将同时关闭报名并冻结参赛名单，确定继续？"))) return;
   if (t.value?.draw_stage === "knockout") stage = "knockout";
   let why = "";
   if (
@@ -903,7 +907,7 @@ function tie() {
           ><text v-if="mine.refund_status" class="muted">{{
             stateNames[mine.refund_status] || mine.refund_status
           }}</text>
-          <view class="check-in-section">
+          <view v-if="requiresCheckin" class="check-in-section">
             <text class="registration-title">签到</text>
             <text class="check-in-status" :class="{ 'is-checked-in': mine.checked_in_at }">
               {{ mine.checked_in_at ? "已签到 · " + localTime(mine.checked_in_at) : "未签到" }}
@@ -911,7 +915,7 @@ function tie() {
             <text v-if="!mine.checked_in_at && !t.checkin_open" class="check-in-note">开赛前 30 分钟开放</text>
           </view>
           <view class="choices registration-card-actions">
-            <view v-if="t.checkin_open && mine.status === 'confirmed' && mine.admission === 'active' && !mine.checked_in_at" class="check-in-action">
+            <view v-if="requiresCheckin && t.checkin_open && mine.status === 'confirmed' && mine.admission === 'active' && !mine.checked_in_at" class="check-in-action">
               <wd-button size="mini" variant="soft" :loading="busy" @click="run(`registrations/${mine.id}/check-in`)">签到</wd-button>
             </view>
             <wd-button
@@ -998,7 +1002,7 @@ function tie() {
             ><wd-button v-if="canReopenRegistration" size="small" variant="plain" :loading="busy" @click="reopenRegistration">重新开放报名</wd-button><wd-button
               v-if="
                 cfg &&
-                t.roster_frozen &&
+                (t.roster_frozen || t.can_draw_early) &&
                 t.status !== 'finished' &&
                 t.status !== 'cancelled'
               "
@@ -1045,8 +1049,8 @@ function tie() {
             ></view
           >
           <view class="manager-status">
-            <text class="check-in-note">未签到：{{ t.unchecked_count || 0 }} 人；全部参赛者签到后可抽签</text>
-            <text v-if="t.roster_frozen && !t.unchecked_count && drawBlockReason(t)" class="check-in-note">{{ drawBlockReason(t) }}</text>
+            <text v-if="requiresCheckin" class="check-in-note">未签到：{{ t.unchecked_count || 0 }} 人；全部参赛者签到后可抽签</text>
+            <text v-if="(t.roster_frozen || t.can_draw_early) && (t.draw_locked_until || !t.unchecked_count) && drawBlockReason(t)" class="check-in-note">{{ drawBlockReason(t) }}</text>
           </view>
           <wd-button v-if="cancelledRegistrations.length" size="small" variant="text" @click="showCancelledRecords=!showCancelledRecords">{{ showCancelledRecords ? '收起取消记录' : '查看取消记录' }}（{{ cancelledRegistrations.length }}）</wd-button>
           <view v-for="r in managementRegistrations" :key="r.id" class="list-card"
@@ -1065,11 +1069,11 @@ function tie() {
             </view><text class="muted"
               >{{ stateNames[r.approval || ""] }} ·
               {{ stateNames[r.payment || ""] }}</text
-            ><view class="check-in-section">
+            ><view v-if="requiresCheckin" class="check-in-section">
               <text class="check-in-status" :class="{ 'is-checked-in': r.checked_in_at }">{{ r.checked_in_at ? "已签到" : "未签到" }}</text>
             </view            ><view class="choices registration-card-actions"
               >
-              <view v-if="t.checkin_open && r.status === 'confirmed' && r.admission === 'active' && !r.checked_in_at" class="check-in-action">
+              <view v-if="requiresCheckin && t.checkin_open && r.status === 'confirmed' && r.admission === 'active' && !r.checked_in_at" class="check-in-action">
                 <wd-button size="mini" variant="soft" :loading="busy" @click="run(`registrations/${r.id}/check-in`)">代签到</wd-button>
               </view><wd-button
                 v-if="r.payment === 'unverified'"

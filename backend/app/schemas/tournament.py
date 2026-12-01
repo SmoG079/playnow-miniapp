@@ -27,6 +27,7 @@ class TournamentConfig(BaseModel):
     max_parallel: int | None = Field(None, ge=1, le=16)
     qualifiers_per_group: int = Field(2, ge=1, le=8)
     approval_required: bool = False
+    checkin_required: bool = False
     waitlist_enabled: bool = False
     ungrouped_display: bool = False
 

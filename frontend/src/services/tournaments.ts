@@ -13,6 +13,7 @@ export interface TournamentConfig {
   max_parallel: number | null;
   qualifiers_per_group: number;
   approval_required: boolean;
+  checkin_required?: boolean;
   waitlist_enabled: boolean;
   ungrouped_display: boolean;
 }
@@ -39,6 +40,7 @@ export function defaultConfig(): TournamentConfig {
     max_parallel: null,
     qualifiers_per_group: 2,
     approval_required: false,
+    checkin_required: false,
     waitlist_enabled: false,
     ungrouped_display: false,
   };
@@ -100,6 +102,8 @@ export interface Registration {
 export interface Tournament {
   utr_certified?: boolean;
   checkin_open?: boolean;
+  checkin_required?: boolean;
+  can_draw_early?: boolean;
   unchecked_count?: number;
   registration_count?: number;
   organizer_nickname?: string | null;
@@ -152,6 +156,7 @@ export interface Tournament {
   draw_published: boolean;
   can_manage: boolean;
   draw_block_reason: string;
+  draw_locked_until?: string | null;
   can_adjust_draw?: boolean;
   draw_positions?: {group_no:number;position:number;team_id:number|null}[];
   can_review?: boolean;
