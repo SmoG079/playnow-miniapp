@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UtrVerifiedTag from "../../components/UtrVerifiedTag.vue";
+import { utrStatus } from "../../services/utr";
 import ChoiceSelect from "../../components/ChoiceSelect.vue";
 import { paymentLabel, registrationNotice } from "../../domain/activity-payment";
 import ParticipantIdentity from "../../components/ParticipantIdentity.vue";
@@ -136,6 +138,31 @@ const form = reactive({
 });
 const scoreSets = ref([{ a: "", b: "" }]);
 const scoreError = ref("");
+const tiebreaks = reactive<Record<number, { a: string; b: string }>>({});
+function isTiebreak(set: {a:string; b:string}) {
+  const a = Number(set.a), b = Number(set.b);
+  return Math.min(a,b) === 6 && Math.max(a,b) === 7;
+}
+function setTiebreak(index:number, side:"a" | "b", value: unknown) {
+  const points = tiebreaks[index] || {a:"", b:""};
+  tiebreaks[index] = {...points, [side]:String(value)};
+}
+function manageUtrConnection() {
+  if (s.requireLogin(`/pages/common/tournament-detail?id=${id.value}`)) {
+    uni.navigateTo({url:"/pages/common/utr-connect"});
+  }
+}
+const utrSyncText = (match: Match) => {
+  const sync = match.utr_sync;
+  if (!sync) return "";
+  const labels: Record<string, string> = {
+    queued:"待同步 UTR", reporting:"正在提交 UTR",
+    report_unknown:"正在核对 UTR 回执", confirm_unknown:"正在核对 UTR 确认状态",
+    wait_login:"等待参赛者重新登录 UTR", needs_review:"需要核对 UTR 赛果",
+    confirmed:"UTR 赛果已确认", local_only:"比分仅记录在 PlayNow",
+  };
+  return labels[sync.status] || `UTR 逐人确认 · ${sync.confirmed ?? 0}/${sync.players ?? 0}`;
+};
 function readScore(score?: string) {
   const sets = (score || "").trim().split(/\s+/).map(part => /^(\d{1,3}):([0-9]{1,3})$/.exec(part));
   return sets.every(Boolean) ? sets.map(part => ({ a: part![1], b: part![2] })) : [{ a: "", b: "" }];
@@ -342,6 +369,9 @@ async function reason(message: string) {
 async function confirm(message: string) {
   return (await uni.showModal({ title: "确认操作", content: message })).confirm;
 }
+function joinFromButton() {
+  void join().catch(error => uni.showToast({ title:error.message || "报名失败，请重试", icon:"none" }));
+}
 async function join() {
   if (
     !s.requireLogin(
@@ -361,11 +391,32 @@ async function join() {
     uni.showToast({ title: "请选择报名性别", icon: "none" });
     return;
   }
+  let utrPlayer: string | null = null;
+  if (t.value.utr_certified) {
+    const account = await utrStatus();
+    if (!account.session_ready || !account.player_id) {
+      const fields = {...registration};
+      uni.navigateTo({
+        url: "/pages/common/utr-connect",
+        events: { utrBound: () => {
+          Object.assign(registration, fields);
+          void join().catch(error => uni.showToast({title:error.message || "报名失败，请重试", icon:"none"}));
+        } },
+      });
+      return;
+    }
+    utrPlayer = account.player_id;
+  }
   const conflicts = await request<{id:number; title:string; start_time:string; end_time:string}[]>(`/tournaments/${id.value}/registration-conflicts`);
   if (conflicts.length && !(await confirm("时间冲突：\n" + conflicts.map(x => `${x.title}（${localTime(x.start_time)} — ${localTime(x.end_time)}）`).join("\n") + "\n仍要报名吗？"))) return;
   const text = registrationNotice(t.value.entry_fee, t.value.payment_method || "online");
-  if (!(await confirm(text))) return;
+  const consentText = utrPlayer ? `UTR 球员档案 #${utrPlayer}。
+我授权 PlayNow 提交本赛事比分，并使用我的 UTR 账号自动确认赛果。
+
+${text}` : text;
+  if (!(await confirm(consentText))) return;
   const r = await run("register", {
+    ...(utrPlayer ? { utr_consent: true } : {}),
     requested_group: registration.requested_group,
     gender: registration.gender || null,
     entry_team_id: registration.entry_team_id,
@@ -502,6 +553,7 @@ function openEdit(m: Match, mode: "result" | "schedule") {
   selected.value = m;
   edit.value = mode;
   scoreSets.value = readScore(m.score);
+  for (const key of Object.keys(tiebreaks)) delete tiebreaks[Number(key)];
   scoreError.value = "";
   Object.assign(form, {
     winner: m.winner_id || 0,
@@ -531,6 +583,21 @@ async function submitEdit() {
       scoreError.value = "请填写每盘双方的数字比分";
       return;
     }
+    const utrTiebreaks: Record<number, number> = {};
+    if (t.value?.utr_certified && !form.walkover && !form.is_draw) {
+      for (const [index, set] of scoreSets.value.entries()) {
+        if (!isTiebreak(set)) continue;
+        const points = tiebreaks[index];
+        const aWins = Number(set.a) === 7;
+        const winner = Number(aWins ? points?.a : points?.b);
+        const loser = Number(aWins ? points?.b : points?.a);
+        if (!points || !/^\d{1,3}$/.test(points.a) || !/^\d{1,3}$/.test(points.b) || winner <= loser) {
+          scoreError.value = "请填写双方抢七得分，并核对该盘胜方";
+          return;
+        }
+        utrTiebreaks[index + 1] = loser;
+      }
+    }
     const score = form.walkover ? "" : scoreSets.value.map(set => `${Number(set.a)}:${Number(set.b)}`).join(" ");
     try { await run(
       `matches/${selected.value?.id}/result`,
@@ -539,6 +606,7 @@ async function submitEdit() {
         winner_id: form.is_draw ? null : form.winner,
         is_draw: form.is_draw,
         score,
+        ...(t.value?.utr_certified ? {utr_tiebreaks:utrTiebreaks} : {}),
         walkover: form.walkover,
         reason: form.reason,
       },
@@ -666,7 +734,7 @@ function tie() {
           cfg
             ? formatNames[cfg.format] + " · " + disciplineNames[cfg.discipline]
             : "赛事"
-        }}</text></view
+        }}</text><UtrVerifiedTag v-if="t.utr_certified" /></view
         ><ActivityFacts :schedule="cardSchedule({start_time:t.start_time,end_time:t.end_time},'tournament').dateLabel + ' ' + cardSchedule({start_time:t.start_time,end_time:t.end_time},'tournament').timeLabel" :name="t.location_name || '地点名称待补充'" :address="t.address" :can-navigate="t.latitude != null && t.longitude != null" @navigate="uni.openLocation({latitude:Number(t.latitude),longitude:Number(t.longitude),name:t.location_name,address:t.address})" />
         <view v-if="myPosition" class="list-card"
           ><text class="strong"
@@ -742,7 +810,7 @@ function tie() {
                     :redirect="`/pages/common/tournament-detail?id=${id}`"
                   /></view></view
               >
-              <view class="intro-section registration-section"><text class="intro-heading">报名须知</text><text class="intro-copy">NTRP 等级：{{ t.level_required || '不限' }}</text><text class="intro-copy">报名截止：{{ localTime(t.registration_deadline) }}</text><text class="intro-copy">自助取消截止：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">付款方式：{{ paymentLabel(t.entry_fee, t.payment_method || 'online') }}</text><text class="muted small">{{ Number(t.entry_fee) <= 0 ? '本次比赛免费参加。' : t.payment_method === 'offline' ? '报名无需线上支付，费用由组织者线下收取；退费请与组织者协商。' : '截止前全额原路退款，之后由管理员处理；主办方取消全退。' }}</text></view>
+              <view class="intro-section registration-section"><text class="intro-heading">报名须知</text><text v-if="t.utr_certified" class="intro-copy">报名需绑定本人 UTR 账号。比分将提交 UTR，是否计入评级以 UTR 为准。</text><wd-button v-if="t.utr_certified && mine" size="small" variant="text" @click="manageUtrConnection">重新登录 UTR</wd-button><text class="intro-copy">NTRP 等级：{{ t.level_required || '不限' }}</text><text class="intro-copy">报名截止：{{ localTime(t.registration_deadline) }}</text><text class="intro-copy">自助取消截止：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">付款方式：{{ paymentLabel(t.entry_fee, t.payment_method || 'online') }}</text><text class="muted small">{{ Number(t.entry_fee) <= 0 ? '本次比赛免费参加。' : t.payment_method === 'offline' ? '报名无需线上支付，费用由组织者线下收取；退费请与组织者协商。' : '截止前全额原路退款，之后由管理员处理；主办方取消全退。' }}</text></view>
             </view>
           </wd-tab>
           <wd-tab title="参与者" name="players"><view class="pane">
@@ -1047,6 +1115,7 @@ function tie() {
                 >排场</wd-button
               ><wd-button
                 v-if="t.draw_published && m.team_a_id && m.team_b_id"
+                :disabled="!!m.utr_sync && !['queued','local_only'].includes(m.utr_sync.status)"
                 size="small"
                 @click="openEdit(m, 'result')"
                 >{{
@@ -1054,11 +1123,12 @@ function tie() {
                 }}</wd-button
               ><wd-button
                 v-if="m.status === 'completed'"
+                :disabled="!!m.utr_sync && !['queued','local_only'].includes(m.utr_sync.status)"
                 size="small"
                 variant="plain"
                 @click="reset(m)"
                 >撤销结果</wd-button
-              ></view
+              ><text v-if="m.utr_sync" class="muted small">{{utrSyncText(m)}}</text></view
             ></view
           >
         </view> </view
@@ -1071,7 +1141,7 @@ function tie() {
             (Number(t.entry_fee) > 0 && t.payment_method !== 'offline' && !t.prepay_enabled)
           "
           :loading="busy"
-          @click="join"
+          @click="joinFromButton"
           >{{
             Number(t.entry_fee) > 0 && t.payment_method !== 'offline' && !t.prepay_enabled
               ? "预付尚未开放"
@@ -1104,9 +1174,17 @@ function tie() {
                 <text aria-hidden="true">:</text>
                 <wd-input v-model="set.b" type="number" :maxlength="3" :placeholder="'第 ' + (index + 1) + ' 盘'" />
               </view>
+              <view v-if="t?.utr_certified && !form.is_draw && isTiebreak(set)" class="utr-tiebreak">
+                <text class="field-label">第 {{index+1}} 盘抢七比分</text>
+                <view class="score-row">
+                  <wd-input :model-value="tiebreaks[index]?.a || ''" type="number" :maxlength="3" @update:model-value="setTiebreak(index, 'a', $event)" />
+                  <text aria-hidden="true">:</text>
+                  <wd-input :model-value="tiebreaks[index]?.b || ''" type="number" :maxlength="3" @update:model-value="setTiebreak(index, 'b', $event)" />
+                </view>
+              </view>
             </view>
             <view class="row between">
-              <wd-button size="small" variant="text" :disabled="scoreSets.length >= 16" @click="scoreSets.push({a:'',b:''})">添加一盘</wd-button>
+              <wd-button size="small" variant="text" :disabled="scoreSets.length >= (t?.utr_certified ? 3 : 16)" @click="scoreSets.push({a:'',b:''})">添加一盘</wd-button>
               <wd-button v-if="scoreSets.length > 1" size="small" variant="text" @click="scoreSets.pop()">移除末盘</wd-button>
             </view>
           </template>
@@ -1139,13 +1217,16 @@ function tie() {
             >该组全部队伍 ID 的排名顺序（逗号分隔）</text
           ><wd-input v-model="form.order" placeholder="例如 21,23,22,24"
         /></template>
-        <text v-if="edit !== 'schedule'" class="field-label"
+        <text v-if="edit !== 'schedule' && (!t?.utr_certified || edit !== 'result' || selected?.status === 'completed')" class="field-label"
           >原因（修改、撤销、同分处理必填）</text
-        ><wd-input v-if="edit !== 'schedule'" v-model="form.reason" /><wd-button
+        ><wd-input v-if="edit !== 'schedule' && (!t?.utr_certified || edit !== 'result' || selected?.status === 'completed')" v-model="form.reason" />
+        <view v-if="t?.utr_certified && edit === 'result'" class="muted small utr-tiebreak">
+          {{form.walkover || form.is_draw ? '本结果仅记录在 PlayNow。' : '保存后提交 UTR，按报名授权逐人确认。'}}
+        </view><wd-button
           block
           :loading="busy"
           @click="submitEdit"
-          >保存</wd-button
+          >{{ t?.utr_certified && edit === "result" && !form.walkover && !form.is_draw ? "保存并同步 UTR" : "保存" }}</wd-button
         >
       </view></wd-popup
     >
@@ -1290,6 +1371,7 @@ function tie() {
   font-size: 14px;
   margin: 0;
 }
+.utr-tiebreak { margin: 8px 0; }
 .edit-popup {
   padding: 28px 20px;
   max-height: 80vh;

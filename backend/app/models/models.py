@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime, time
 from sqlalchemy import (
-    Column, BigInteger, String, Text, Integer, DateTime, Date, Time,
+    Column, BigInteger, String, Text, Integer, DateTime, Date, Time, LargeBinary,
     Enum, Boolean, DECIMAL, UniqueConstraint, Index, ForeignKey, JSON,
     CheckConstraint, ForeignKeyConstraint,
 )
@@ -54,6 +54,7 @@ class UserUtrRecord(Base):
     losses = Column(Integer, nullable=True)
     world_rank = Column(Integer, nullable=True)
     age_group = Column(String(32), nullable=True)
+    utr_synced_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -439,6 +440,7 @@ class Tournament(Base):
     contact_name = Column(String(64))
     contact_phone = Column(String(20))
     auto_title = Column(Boolean, default=False, nullable=False)
+    utr_certified = Column(Boolean, default=False, server_default="0", nullable=False)
     registration_deadline = Column(DateTime)
     cancellation_deadline = Column(DateTime)
     registration_closed = Column(Boolean, default=False, nullable=False)
@@ -493,6 +495,8 @@ class TournamentRegistration(Base):
     entry_seat = Column(Integer)
     partner_user_id = Column(String(64).with_variant(mysql.VARCHAR(64, collation="utf8mb4_bin"), "mysql"), ForeignKey("users.id"))
     invite_token = Column(String(64), unique=True)
+    utr_player_id = Column(String(20), nullable=True)
+    utr_authorized_at = Column(DateTime, nullable=True)
     checked_in_at = Column(DateTime, nullable=True)
     checked_in_by = Column(String(64), nullable=True)
     seat_expires_at = Column(DateTime)
@@ -724,3 +728,41 @@ class ActivityTransfer(Base):
     completed_at = Column(DateTime)
     error_code = Column(String(64))
     __table_args__ = (CheckConstraint("amount_cents > 0", name="ck_activity_transfer_amount"),)
+
+
+def _utr_user_key():
+    return String(64).with_variant(mysql.VARCHAR(64, collation="utf8mb4_bin"), "mysql")
+
+
+class UtrConnection(Base):
+    __tablename__ = "utr_connections"
+
+    user_id = Column(_utr_user_key(), ForeignKey("users.id"), primary_key=True)
+    player_id = Column(String(20), nullable=False, unique=True)
+    member_id = Column(String(20), nullable=False, unique=True)
+    cookies = Column(LargeBinary, nullable=False)
+    expires_at = Column(DateTime, nullable=True)
+
+
+class UtrSignup(Base):
+    __tablename__ = "utr_signups"
+
+    user_id = Column(_utr_user_key(), ForeignKey("users.id"), primary_key=True)
+    session = Column(LargeBinary, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    code_expires_at = Column(DateTime, nullable=True)
+    resend_at = Column(DateTime, nullable=True)
+
+
+class UtrScoreJob(Base):
+    __tablename__ = "utr_score_jobs"
+
+    match_id = Column(BigInteger, ForeignKey("tournament_matches.id"), primary_key=True)
+    payload = Column(JSON, nullable=False)
+    participants = Column(JSON, nullable=False)
+    result = Column(JSON, nullable=True)
+    status = Column(String(24), nullable=False)
+    working_slot = Column(String(12), nullable=True)
+    claim_id = Column(String(32), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (Index("idx_utr_score_status_time", "status", "updated_at"),)

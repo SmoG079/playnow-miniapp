@@ -51,6 +51,7 @@ export interface Team {
   origin_group?: number;
 }
 export interface Match {
+  utr_sync?: { status: string; confirmed?: number; players?: number } | null;
   id?: number;
   key: string;
   group_no: number;
@@ -97,6 +98,7 @@ export interface Registration {
   refund_status?: string;
 }
 export interface Tournament {
+  utr_certified?: boolean;
   checkin_open?: boolean;
   unchecked_count?: number;
   registration_count?: number;

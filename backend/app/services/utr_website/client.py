@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
+
+import requests
+
+from . import _results
+from ._cookies import UTR_DOMAINS, decode_cookies, encode_cookies, jwt_expiry, utc_expiry
+from ._registration import RegistrationMixin
+
+
+APP = "https://app.utrsports.net"
+API = "https://api.utrsports.net"
+SCORE_PATH = "/v1/score/submit"
+
+
+class UTRError(RuntimeError):
+    pass
+
+
+class UTRAuthError(UTRError):
+    pass
+
+
+class UTRHTTPError(UTRError):
+    def __init__(self, method: str, path: str, response: requests.Response):
+        self.status_code = response.status_code
+        self.retry_after = response.headers.get("Retry-After")
+        super().__init__(f"UTR {method} {path} 返回 HTTP {self.status_code}")
+
+
+class UTRScoreOutcomeUnknown(UTRError):
+    pass
+
+
+def _json_object(response: requests.Response, operation: str) -> dict:
+    try:
+        body = response.json()
+    except ValueError:
+        raise UTRError(f"UTR {operation} 未返回有效 JSON") from None
+    if not isinstance(body, dict):
+        raise UTRError(f"UTR {operation} 返回的 JSON 不是对象")
+    return body
+
+
+def _id(value: object, name: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"{name} 必须是正整数")
+    return value
+
+
+def _score_date(played_at: datetime | None) -> str:
+    if played_at is None:
+        played_at = datetime.now(timezone.utc)
+    if not isinstance(played_at, datetime) or played_at.utcoffset() is None:
+        raise ValueError("played_at 必须是带时区的 datetime")
+    return played_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _score_payload(
+    date: str,
+    team_type: str,
+    players: dict[str, int],
+    sets: Sequence[tuple[int, int]],
+    exclude_from_rating: bool,
+    tiebreaks: dict[int, int] | None,
+) -> dict:
+    if len(set(players.values())) != len(players):
+        raise ValueError("参赛位置不能填写同一球员")
+    if type(exclude_from_rating) is not bool:
+        raise ValueError("exclude_from_rating 必须是布尔值")
+    if not 1 <= len(sets) <= 3:
+        raise ValueError("必须提供 1 至 3 盘比分")
+    payload = {
+        "date": date,
+        "teamType": team_type,
+        "isWinner": True,
+        **{slot: {"id": player_id} for slot, player_id in players.items()},
+        "resultSourceType": 1,
+        "excludeFromRating": exclude_from_rating,
+        "completed": True,
+        "sportTypeId": 1,
+    }
+    won = 0
+    for i, (a, b) in enumerate(sets, start=1):
+        if type(a) is not int or type(b) is not int or min(a, b) < 0 or a == b:
+            raise ValueError(f"第 {i} 盘必须提供两个不同的非负整数")
+        won += a > b
+        payload[f"winnerSet{i}"] = str(a)
+        payload[f"loserSet{i}"] = str(b)
+    if won * 2 <= len(sets):
+        raise ValueError("winner_player_id 对应的球员必须赢下多数盘")
+    for i in range(len(sets) + 1, 4):
+        payload[f"winnerSet{i}"] = ""
+        payload[f"loserSet{i}"] = ""
+    for i, points in (tiebreaks or {}).items():
+        if type(i) is not int or not 1 <= i <= len(sets) or set(sets[i - 1]) != {6, 7}:
+            raise ValueError("tiebreaks 的键必须指向比分为 7:6 或 6:7 的盘")
+        if type(points) is not int or points < 0:
+            raise ValueError("抢七负方得分必须是非负整数")
+        payload[f"tiebreakerSet{i}"] = str(points)
+    return payload
+
+
+class UTR(RegistrationMixin):
+    """使用 UTR Sports 网站会话的同步网球客户端。一个实例只用于一个账号。"""
+
+    def __init__(
+        self,
+        email: str | None = None,
+        password: str | None = None,
+        *,
+        cookies: bytes | None = None,
+        timeout: float = 15,
+        request_interval: float = 1,
+    ) -> None:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout 必须是正数")
+        if not math.isfinite(request_interval) or request_interval < 0:
+            raise ValueError("request_interval 必须是非负数")
+        self._email = (email or "").strip()
+        self._password = password
+        self._timeout = timeout
+        self._interval = request_interval
+        self._next_request = 0.0
+        self._account: dict[str, int | None] | None = None
+        self._session = requests.Session()
+        if cookies is not None:
+            for cookie in decode_cookies(cookies):
+                self._session.cookies.set_cookie(cookie)
+
+    def export_cookies(self) -> bytes:
+        return encode_cookies(self._session.cookies)
+
+    def __enter__(self) -> UTR:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._session.close()
+
+    def _jwt_cookie(self):
+        return next(
+            (c for c in self._session.cookies if c.domain == ".utrsports.net" and c.path == "/"
+             and c.name == "jwt" and c.secure and c.value),
+            None,
+        )
+
+    def _invalidate(self) -> None:
+        self._account = None
+        self._session.cookies.clear()
+
+    def session_status(self) -> dict:
+        """仅报告本地会话元数据，不发请求，不返回 Cookie 值。"""
+        now = time.time()
+        jwt = self._jwt_cookie()
+        token_expiry = jwt_expiry(jwt) if jwt is not None else None
+        deadlines = [t for t in (jwt.expires, token_expiry) if t is not None] if jwt is not None else []
+        expires = min(deadlines, default=None)
+        state = "missing" if jwt is None else "unverified"
+        if jwt is not None:
+            if expires is not None and expires <= now:
+                state = "expired"
+            elif self._account is not None:
+                state = "ready"
+        return {
+            "state": state,
+            "expires_at": utc_expiry(expires),
+            "jwt_expires_at": utc_expiry(token_expiry),
+            "cookies": [
+                {
+                    "name": c.name,
+                    "domain": c.domain,
+                    "path": c.path,
+                    "secure": c.secure,
+                    "session_only": c.discard,
+                    "expires_at": utc_expiry(c.expires),
+                    "expired": c.is_expired(now),
+                }
+                for c in self._session.cookies
+                if c.domain.lstrip(".").lower() in UTR_DOMAINS
+            ],
+        }
+
+    def _request(self, method: str, origin: str, path: str, *, authenticated: bool, payload: dict | None = None):
+        headers = {"Accept": "application/json", "Origin": APP, "Referer": APP + "/"}
+        if authenticated:
+            cookie = self._jwt_cookie()
+            if cookie is None:
+                raise UTRAuthError("没有可用的 UTR jwt Cookie")
+            headers["Authorization"] = "Bearer " + cookie.value
+        wait = self._next_request - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self._next_request = time.monotonic() + self._interval
+        try:
+            return self._session.request(
+                method, origin + path, headers=headers, json=payload, timeout=self._timeout, allow_redirects=False
+            )
+        except requests.RequestException:
+            if path == SCORE_PATH:
+                raise UTRScoreOutcomeUnknown("比分提交结果不明；请先到官网核对，不要直接重发") from None
+            raise UTRError(f"UTR {method} {path} 请求失败") from None
+
+    @staticmethod
+    def _check(method: str, path: str, response: requests.Response) -> None:
+        if not 200 <= response.status_code < 300:
+            raise UTRHTTPError(method, path, response)
+
+    def _set_account(self, body: dict) -> None:
+        try:
+            member_id = _id(body["id"], "member_id")
+            email = body["email"]
+            claimed = body["claimedPlayer"]
+            player_id = None if claimed is None else _id(claimed["playerId"], "player_id")
+            if not isinstance(email, str) or not email:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise UTRAuthError("UTR 登录响应缺少有效的账户身份字段") from None
+        if self._email and email.casefold() != self._email.casefold():
+            raise UTRAuthError("UTR 会话所属账户与配置邮箱不一致；请为不同账号使用不同的会话文件")
+        self._account = {"member_id": member_id, "player_id": player_id}
+
+    def login(self, *, force: bool = False) -> dict[str, int | None]:
+        """返回登录用户的 member_id 和已认领档案的 player_id。"""
+        state = self.session_status()["state"]
+        if not force and state == "ready":
+            return dict(self._account)
+        if not force and state == "unverified":
+            path = "/v1/auth/current"
+            response = self._request("GET", API, path, authenticated=True)
+            if response.status_code != 401:
+                self._check("GET", path, response)
+                self._set_account(_json_object(response, "账户查询"))
+                return dict(self._account)
+        if not self._email or not self._password:
+            raise UTRAuthError("会话不可用；请重新登录")
+        self._invalidate()
+        path = "/api/v1/auth/login"
+        response = self._request(
+            "POST", APP, path, authenticated=False, payload={"email": self._email, "password": self._password}
+        )
+        self._check("POST", path, response)
+        try:
+            body = _json_object(response, "登录")
+            if body.get("mfaToken"):
+                raise UTRAuthError("UTR 要求多因素认证，请通过官网完成，不会自动重试")
+            if self.session_status()["state"] != "unverified":
+                raise UTRAuthError("UTR 未签发有效的 jwt Cookie")
+            self._set_account(body.get("member", body))
+        except UTRError:
+            self._invalidate()
+            raise
+        return dict(self._account)
+
+    def _player(self) -> int:
+        player = self.login()["player_id"]
+        if player is None:
+            raise UTRAuthError("UTR 账号尚未认领球员档案")
+        return player
+
+    def _read_player(self, path_template: str) -> dict:
+        path = path_template.format(player_id=self._player())
+        response = self._request("GET", API, path, authenticated=True)
+        if response.status_code == 401:
+            self._invalidate()
+            path = path_template.format(player_id=self._player())
+            response = self._request("GET", API, path, authenticated=True)
+            if response.status_code == 401:
+                self._invalidate()
+        self._check("GET", path, response)
+        return _json_object(response, "球员查询")
+
+    def get_rating(self) -> float | int | None:
+        """返回 UTR 网球单打积分；网站返回 null 时保留 None。"""
+        body = self._read_player("/v1/player/{player_id}/profile")
+        if "myUtrSingles" not in body:
+            raise UTRError("UTR 球员档案缺少 myUtrSingles")
+        rating = body["myUtrSingles"]
+        if rating is not None and (type(rating) not in (float, int) or not math.isfinite(rating)):
+            raise UTRError("UTR 球员档案的 myUtrSingles 不是有效数值")
+        return rating
+
+    def get_overall(self) -> dict:
+        """返回 UTR 活跃度概览中的网球场次和世界活跃度排名。"""
+        body = self._read_player("/stats/volumetric/v1/Player/{player_id}/overview")
+        try:
+            (sport,) = [s for s in body["data"]["sports"] if s["sportKey"] == "tennis"]
+            matches, rank = sport["matches"], sport["rank"]
+            return {
+                "played": matches["played"],
+                "won": matches["won"],
+                "lost": matches["lost"],
+                "activity_rank": None if rank is None else rank["value"],
+                "activity_rank_label": None if rank is None else rank["label"],
+            }
+        except (KeyError, TypeError, ValueError):
+            raise UTRError("UTR 活跃度概览未返回唯一且完整的网球统计") from None
+
+    def get_profile(self) -> dict:
+        rating = self.get_rating()
+        overall = self.get_overall()
+        return {**self._account, "rating": rating, **overall}
+
+    def _require_cookie_session(self) -> dict:
+        state = self.session_status()["state"]
+        if state == "ready":
+            return self._account
+        if state != "unverified":
+            raise UTRAuthError("UTR 会话缺失或过期，请更新 Cookie")
+        path = "/v1/auth/current"
+        response = self._request("GET", API, path, authenticated=True)
+        if response.status_code == 401:
+            self._invalidate()
+            raise UTRAuthError("UTR 会话已被拒绝，请更新 Cookie")
+        self._check("GET", path, response)
+        self._set_account(_json_object(response, "账户查询"))
+        if self.session_status()["state"] != "ready":
+            self._invalidate()
+            raise UTRAuthError("UTR 会话缺失或过期，请更新 Cookie")
+        return self._account
+
+    def _find_result(self, matches: Callable[[dict, dict], bool]) -> dict | None:
+        found = {}
+        for path in (_results.FINAL_RESULTS, _results.PENDING_RESULTS):
+            response = self._request("GET", API, path, authenticated=True)
+            if response.status_code == 401:
+                self._invalidate()
+                raise UTRAuthError("UTR 会话已被拒绝，请更新 Cookie")
+            self._check("GET", path, response)
+            try:
+                rows = response.json()
+            except ValueError:
+                raise UTRError("UTR 赛果未返回有效 JSON") from None
+            if not isinstance(rows, list):
+                raise UTRError("UTR 赛果响应不是列表")
+            for row in rows:
+                result = _results.parse_result(row, matches)
+                if result is not None:
+                    found.setdefault(result["result_id"], result)
+        if len(found) > 1:
+            raise UTRError("UTR 有多条匹配的赛果，无法可靠核对")
+        return next(iter(found.values()), None)
+
+    def _confirm_once(self, saved: dict, slot: str) -> dict:
+        path = f"/v1/score/{saved['result_id']}/accept"
+
+        def accepted(_, current):
+            return (_results.same_match(current, saved) and not current["is_rejected"]
+                    and current["statuses"][slot] == "accepted")
+
+        try:
+            response = self._request("POST", API, path, authenticated=True)
+        except UTRError:
+            response = None
+        if response is not None:
+            status = response.status_code
+            if status == 401:
+                self._invalidate()
+                raise UTRAuthError("UTR 会话已被拒绝，请更新 Cookie；未重发确认")
+            if 400 <= status < 500 and status != 408:
+                self._check("POST", path, response)
+            if 200 <= status < 300:
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                if isinstance(body, dict) and body.get("error"):
+                    raise UTRError("UTR 返回确认业务错误；未重发确认")
+                result = _results.parse_result(body, accepted)
+                if result is not None:
+                    return result
+        try:
+            result = self._find_result(accepted)
+        except UTRError as exc:
+            raise UTRScoreOutcomeUnknown(f"赛果 {saved['result_id']} 确认结果不明；只读核对，不要重发") from exc
+        if result is None:
+            raise UTRScoreOutcomeUnknown(f"赛果 {saved['result_id']} 尚未核实确认状态；只读核对，不要重发")
+        return result
+
+    def reconcile_score(self, payload: dict, result_id: int | None = None) -> dict | None:
+        account = self._require_cookie_session()
+        return self._find_result(
+            lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
+        )
+
+    def report_score(self, payload: dict) -> dict | None:
+        account = self._require_cookie_session()
+        try:
+            receipt = self._submit_score(payload)
+        except UTRScoreOutcomeUnknown:
+            return self.reconcile_score(payload)
+        body = receipt["body"]
+        result_id = _results.receipt_id(body)
+        result = _results.parse_result(
+            body, lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
+        )
+        return result or self.reconcile_score(payload, result_id)
+
+    def confirm_score(self, saved: dict, slot: str, *, reconcile_only: bool = False) -> dict | None:
+        account = self._require_cookie_session()
+        if saved["players"][slot] != account["player_id"]:
+            raise UTRAuthError("当前账号与待确认球员不匹配")
+        if reconcile_only:
+            return self._find_result(lambda _, current: _results.same_match(current, saved))
+        if saved["finalized"] or saved["statuses"][slot] == "accepted":
+            return saved
+        return self._confirm_once(saved, slot)
+
+    def _submit_score(self, payload: dict) -> dict:
+        response = self._request("POST", API, SCORE_PATH, authenticated=True, payload=payload)
+        status = response.status_code
+        if status == 408 or status >= 500 or 300 <= status < 400:
+            raise UTRScoreOutcomeUnknown(f"比分提交返回 HTTP {status}，结果不明；请先到官网核对，不要直接重发")
+        if status == 401:
+            self._invalidate()
+        self._check("POST", SCORE_PATH, response)
+        try:
+            body = _json_object(response, "比分提交")
+        except UTRError:
+            raise UTRScoreOutcomeUnknown(f"比分提交返回 HTTP {status} 但响应不是 JSON 对象；请先到官网核对") from None
+        if body.get("error"):
+            raise UTRError("UTR 返回比分提交业务错误；请到官网核对")
+        return {"status_code": status, "body": body}

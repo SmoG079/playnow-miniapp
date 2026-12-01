@@ -40,7 +40,7 @@ from app.services import tournament_lifecycle as life
 from app.services import tournament_engine as engine
 from app.services.public_identity import public_user_id
 from app.services import tournament_entries as entries
-from app.services import activity_ids
+from app.services import activity_ids, utr_accounts, utr_scores
 from app.services.discovery import city_name, ordered
 from app.api.v1.posts import haversine
 
@@ -54,7 +54,7 @@ def row_dict(row, names):
 def brief(t):
     data = row_dict(
         t,
-        "id club_id city location_name latitude longitude title sport_type level_required start_time end_time venue_id entry_fee payment_method max_participants current_participants cover_image created_at",
+        "id club_id city location_name latitude longitude title sport_type utr_certified level_required start_time end_time venue_id entry_fee payment_method max_participants current_participants cover_image created_at",
     )
     data["registration_deadline"] = t.registration_deadline or t.start_time
     data["registration_closed"] = t.registration_closed
@@ -370,6 +370,10 @@ async def apply_request(db, t, req):
             422, "请先通过订场流程预订场地；赛事排场不会自动锁定预约时段"
         )
     fields = req.model_dump(exclude={"config"})
+    if req.utr_certified is None:
+        fields.pop("utr_certified")
+    elif req.utr_certified and not t.utr_certified and not utr_accounts.available():
+        raise HTTPException(503, "UTR 赛事暂未开放")
     if "level_required" not in req.model_fields_set:
         fields.pop("level_required", None)
     fields["city"] = city_name(req.city)
@@ -419,6 +423,8 @@ async def update_tournament(
     regs = await life.registrations(db, t)
     current = [r for r in regs if _v(r.status) != "cancelled"
                and r.admission not in ("cancelled", "expired", "rejected")]
+    if regs and req.utr_certified is not None and req.utr_certified != t.utr_certified:
+        raise HTTPException(409, "已有报名记录时不能修改 UTR 赛事选项")
     if regs and (t.entry_fee != req.entry_fee or t.payment_method != req.payment_method):
         raise HTTPException(409, "已有报名记录时不能修改费用或付款方式")
     if current:
@@ -572,6 +578,7 @@ async def get_tournament(
         .replace("{{项目}}", "网球")
     )
     closed = t.registration_closed or life.now() >= min(t.registration_deadline or t.start_time, t.end_time)
+    utr_status = await utr_scores.statuses(db, matches) if t.utr_certified else {}
     data.update(
         registrations=regs,
         participants=[r for r in regs if r["status"] in ("registered", "confirmed") and r.get("admission") not in ("cancelled", "expired", "rejected")],
@@ -587,7 +594,7 @@ async def get_tournament(
         draw_stage=d.stage if d else None,
         draw_published=bool(d and d.published_at),
         teams=await teams_for(db, d),
-        matches=[match_dict(m) for m in matches],
+        matches=[dict(match_dict(m), utr_sync=utr_status.get(m.id) or ({"status": "local_only"} if t.utr_certified and (m.walkover or m.is_draw) else None)) for m in matches],
         rankings=await rankings(db, d, matches),
         prepay_enabled=get_settings().WX_PAY_ENABLED,
     )
@@ -719,11 +726,12 @@ async def get_draw(
         raise HTTPException(404, "签表未发布")
     ms = await matches_for(db, d)
     ranks = await rankings(db, d, ms)
+    utr_status = await utr_scores.statuses(db, ms) if t.utr_certified else {}
     return dict(
         version=d.version,
         stage=d.stage,
         teams=await teams_for(db, d),
-        matches=[match_dict(m) for m in ms],
+        matches=[dict(match_dict(m), utr_sync=utr_status.get(m.id)) for m in ms],
         rankings=ranks,
         overall_rankings=overall_rankings(t, d, ms, ranks),
     )
@@ -795,10 +803,13 @@ async def register_tournament(
     ).scalar_one_or_none()
     if r and r.admission not in ("cancelled", "expired", "rejected"):
         raise HTTPException(409, "已经报名")
+    player_id = await utr_scores.authorize_registration(db, user.id, req.utr_consent) if t.utr_certified else None
     if not r:
         r = TournamentRegistration(tournament_id=ident, user_id=user.id)
         db.add(r)
     life.group_capacity(t, req.requested_group)
+    r.utr_player_id = player_id
+    r.utr_authorized_at = life.now() if player_id else None
     r.requested_group = req.requested_group
     r.gender = req.gender
     r.partner_user_id = None
@@ -1185,6 +1196,8 @@ async def create_draw(
     old_matches = await matches_for(db, old)
     superseded_version = old.version if old else None
     played = any(m.status == "completed" for m in old_matches)
+    if t.utr_certified and old and old.stage == req.stage and await utr_scores.statuses(db, old_matches):
+        raise HTTPException(409, "已有 UTR 报分记录，请先核对赛果，不能重抽当前阶段")
     if old and old.stage == "knockout" and req.stage == "initial":
         raise HTTPException(409, "不能回退已完成的小组赛，请重抽当前淘汰阶段")
     if (
@@ -1416,6 +1429,7 @@ async def record_result(
     score = req.score.strip()
     if not req.walkover and not re.fullmatch(r"[0-9]{1,3}:[0-9]{1,3}( [0-9]{1,3}:[0-9]{1,3})*", score):
         raise HTTPException(422, "请填写双方数字比分，如 6:4 6:3")
+    utr_sync = await utr_scores.prepare_score(db, t, d, m, req, score) if t.utr_certified else None
     m.winner_id = req.winner_id
     m.score = "" if req.walkover else score
     m.is_draw = req.is_draw
@@ -1436,7 +1450,7 @@ async def record_result(
             "reason": req.reason,
         },
     )
-    return {"msg": "ok"}
+    return {"msg": "ok", "utr_sync": utr_sync} if utr_sync else {"msg": "ok"}
 
 
 @router.post("/{ident}/matches/{match_id}/reset")
@@ -1460,6 +1474,10 @@ async def reset_result(
             descendants.add(other.id)
             if other.status == "completed":
                 raise HTTPException(409, "请先撤销下游比赛结果")
+    if t.utr_certified:
+        job = await utr_scores.score_edit_guard(db, m.id)
+        if job:
+            await db.delete(job)
     m.status = "pending"
     m.winner_id = None
     m.score = None

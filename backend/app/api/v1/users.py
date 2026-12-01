@@ -1,13 +1,15 @@
 from datetime import datetime
+import re
 from zoneinfo import ZoneInfo
 from typing import Literal
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, literal, String, union_all, cast, or_, case, and_
 from app.core.database import get_db
+from app.core.rate_limit import check_rate_limit
 from app.api.deps import get_current_user, get_platform_admin, _v
 from app.models.models import (
-    User, UserUtrRecord, ClubMember, Notification, BookingOrder, Venue, Club,
+    User, UserUtrRecord, UtrConnection, ClubMember, Notification, BookingOrder, Venue, Club,
     VenueTimeSlot, OrderStatus, MatchPost, MatchRegistration, Tournament, TournamentRegistration,
 )
 from app.schemas.schemas import (
@@ -15,6 +17,9 @@ from app.schemas.schemas import (
     BookingDetail, PostBrief, MyPostRegistration, RatingAssessmentRequest, RatingAssessmentResponse,
     UserUtrRecordResponse,
 )
+
+from app.services import utr_accounts
+from app.services.utr_records import import_utr_snapshot
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -26,8 +31,37 @@ async def my_utr_record(current_user: User = Depends(get_platform_admin), db: As
     return UserUtrRecordResponse(
         nickname=current_user.nickname, avatar_url=current_user.avatar_url,
         ntrp_level=current_user.ntrp_level, rating=current_user.utr_rating,
+        utr_synced_at=stats.utr_synced_at if stats else None,
         **{key: getattr(stats, key, None) for key in ("matches_played", "wins", "losses", "world_rank", "age_group")},
     )
+
+
+@router.post("/me/utr-record/refresh", response_model=UserUtrRecordResponse)
+async def refresh_my_utr_record(current_user: User = Depends(get_platform_admin), db: AsyncSession = Depends(get_db)):
+    utr_accounts.enabled()
+    await check_rate_limit(f"utr:record:{current_user.id}", 3, 60)
+    await utr_accounts.lock_user(db, current_user.id)
+    connection = await db.get(UtrConnection, current_user.id, with_for_update=True)
+    if not utr_accounts.ready(connection):
+        raise HTTPException(409, "请绑定或重新登录 UTR 后刷新")
+    client = utr_accounts.restore(connection.cookies)
+    profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
+    if str(profile["player_id"]) != connection.player_id or str(profile["member_id"]) != connection.member_id:
+        raise HTTPException(409, "UTR 账号与绑定档案不一致")
+    label = profile["activity_rank_label"]
+    if isinstance(label, str):
+        label = re.sub(r"^World Activity Rank\s*:?\s*(?:Ages?\s+)?", "", label, flags=re.IGNORECASE)
+    try:
+        record = await import_utr_snapshot(db, current_user.id, {
+            "rating": profile["rating"], "played": profile["played"], "won": profile["won"],
+            "lose": profile["lost"], "rank": profile["activity_rank"], "label": label,
+        })
+    except ValueError:
+        raise HTTPException(502, "UTR 返回的战绩格式无法识别，已保留上次数据") from None
+    record.utr_synced_at = utr_accounts.now()
+    connection.cookies = utr_accounts.cipher().encrypt(client.export_cookies())
+    connection.expires_at = utr_accounts.profile_expiry(client)
+    return await my_utr_record(current_user, db)
 
 
 @router.get("/me/managed-tournaments", response_model=PaginatedResponse)

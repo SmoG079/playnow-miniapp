@@ -6,6 +6,7 @@ export interface CardParticipant {
 }
 export interface ActivityCardData {
   id?: number; title?: string; status?: string; phase?: string;
+  utr_certified?: boolean;
   registration_deadline?: string; registration_closed?: boolean;
   result_summary?: {score?: string; winner?: string; is_draw?: boolean; walkover?: boolean};
   club_id?: number | null; organizer_nickname?: string | null; organizer_avatar?: string | null; club_avatar?: string | null;

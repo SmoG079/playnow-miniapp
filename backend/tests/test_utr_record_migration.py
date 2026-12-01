@@ -33,7 +33,10 @@ def test_utr_schema_upgrade_preserves_values(previous):
             assert inspector.get_pk_constraint('user_utr_records')['constrained_columns'] == ['user_id']
             assert any(f['constrained_columns'] == ['user_id'] and f['referred_table'] == 'users' and f['referred_columns'] == ['id'] for f in inspector.get_foreign_keys('user_utr_records'))
             columns = {x['name']:x for x in inspector.get_columns('user_utr_records')}
-            for key in ('matches_played','wins','losses','world_rank','age_group'): assert columns[key]['nullable']
+            for key in ('matches_played','wins','losses','world_rank','age_group','utr_synced_at'): assert columns[key]['nullable']
+            assert {'utr_connections','utr_signups','utr_score_jobs'}.issubset(inspector.get_table_names())
+            assert 'utr_certified' in {x['name'] for x in inspector.get_columns('tournaments')}
+            assert {'utr_player_id','utr_authorized_at'}.issubset(x['name'] for x in inspector.get_columns('tournament_registrations'))
             assert c.scalar(sa.text('SELECT COUNT(*) FROM user_utr_records')) == 0
             if previous:
                 assert tuple(c.execute(sa.text("SELECT role,ntrp_level,utr_rating FROM users WHERE id='utr-migration'")).one()) == ('user',Decimal('4.5'),Decimal('3.40'))

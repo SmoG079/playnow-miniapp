@@ -75,6 +75,7 @@ class TournamentCreate(BaseModel):
     title: str = Field(min_length=1, max_length=256)
     description: str | None = None
     sport_type: str = "网球"
+    utr_certified: bool | None = None
     level_required: str | None = Field(None, max_length=32)
     start_time: datetime
     end_time: datetime
@@ -156,6 +157,7 @@ class TournamentCreate(BaseModel):
 
 class RegistrationCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    utr_consent: bool = False
     requested_group: int = Field(0, ge=0, le=16)
     gender: Literal["male", "female"] | None = None
     entry_team_id: int | None = Field(None, ge=1)
@@ -186,6 +188,7 @@ class VersionCommand(BaseModel):
 class ResultCommand(VersionCommand):
     winner_id: int | None = None
     score: str = Field("", max_length=128)
+    utr_tiebreaks: dict[int, int] = Field(default_factory=dict, max_length=3)
     is_draw: bool = False
     walkover: bool = False
     reason: str = Field("", max_length=256)

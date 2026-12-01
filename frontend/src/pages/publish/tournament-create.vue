@@ -8,6 +8,7 @@ import { normalizedPrizes, type Prize } from "../../domain/prizes";
 import { reactive, ref, watch, computed, nextTick } from "vue";
 import { onLoad, onShow, onHide, onUnload } from "@dcloudio/uni-app";
 import { chooseUploadedImages, uploadedImage } from "../../services/media";
+import { utrStatus } from "../../services/utr";
 import AppShell from "../../components/AppShell.vue";
 import ActivityLocationSelect from "../../components/ActivityLocationSelect.vue";
 import { useDiscovery } from "../../stores/discovery";
@@ -40,6 +41,7 @@ const session = useSession(),
   preview = ref<any>(null),
   previewVisible = ref(false),
   linked = ref<any>(null);
+const utrAvailable = ref(false), utrLocked = ref(false);
 const clubSheet = ref(false), clubLoading = ref(false), clubPurpose = ref("host");
 async function chooseClub(purpose = "host") {
   if (clubLoading.value || (purpose === "host" && editId.value)) return;
@@ -92,6 +94,7 @@ const form = reactive({
   latitude: null as number | null, longitude: null as number | null,
   title: "",
   auto_title: false,
+  utr_certified: false,
   ...activitySchedule(),
   entry_fee: "0",
   payment_method: "offline" as PaymentMethod,
@@ -147,6 +150,7 @@ onLoad(async (q) => {
     "/pages/publish/tournament-create" + (q?.id ? `?id=${q.id}` : "");
   if (!session.requireLogin(redirect)) return;
   await session.fetchUser();
+  void utrStatus().then(result => { utrAvailable.value = result.enabled; }).catch(() => {});
   editId.value = Number(q?.id || 0);
   draftOwner = session.user?.id || "";
   const existing = editId.value ? await getTournament(editId.value) : null;
@@ -155,11 +159,14 @@ onLoad(async (q) => {
     registrationCount.value = existing.registration_count || 0;
     previousCapacity.value = existing.max_participants;
     lockDiscipline.value = registrationCount.value > 0 && !!existing.config;
+    utrLocked.value = registrationCount.value > 0;
+    form.utr_certified = !!existing.utr_certified;
     lockFee.value = existing.registrations.length > 0;
   }
   const draft = readTournamentDraft(draftOwner, editId.value);
   if (draft) {
     Object.assign(form, draft.form); Object.assign(cfg, draft.config);
+    if (utrLocked.value) form.utr_certified = !!existing?.utr_certified;
     if (lockDiscipline.value && existing?.config) {
       cfg.discipline = existing.config.discipline;
       cfg.pairing = existing.config.pairing;
@@ -307,6 +314,7 @@ function payload(previewOnly = false) {
     venue_id: linked.value?.venue_id || null,
     lock_venue: false,
     config: { ...cfg },
+    ...(utrAvailable.value || form.utr_certified ? { utr_certified: form.utr_certified } : {}),
     registration_deadline: new Date(
       +start - (previewOnly ? 0 : Number(form.registration_hours)) * 3600000,
     ).toISOString(),
@@ -378,6 +386,10 @@ async function save() {
         <view class="switch-row"
           ><view>自动生成标题</view><wd-switch v-model="form.auto_title"
         /></view>
+        <template v-if="utrAvailable || form.utr_certified">
+          <view class="switch-row"><view>UTR 认证比赛</view><wd-switch v-model="form.utr_certified" :disabled="utrLocked || !utrAvailable" /></view>
+          <view class="muted small">{{ utrLocked ? '已有报名记录，UTR 赛事选项已锁定。' : '开启后，选手报名时需绑定 UTR 账号，录入的比分将提交 UTR。' }}</view>
+        </template>
         </view><view class="creation-section"><view class="creation-heading">时间与地点</view>
         <view class="field-label" id="required-start_date">开始日期与时间 *</view><view class="form-two"
           ><picker

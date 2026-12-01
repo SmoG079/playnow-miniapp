@@ -8,6 +8,7 @@ export interface UtrStats {
   age_group: string | null;
 }
 export interface UtrRecord extends UtrStats {
+  utr_synced_at?: string | null;
   nickname: string | null;
   avatar_url: string | null;
   ntrp_level: number | null;
@@ -15,6 +16,9 @@ export interface UtrRecord extends UtrStats {
 export const UTR_SOURCE_NOTE = "所有数据（包括世界排名）均来自 UTR 官网。世界排名仅代表所在年龄段在 UTR 系统中按积分排序产生的世界排名，不能严格代表真实水平差异。";
 export function getMyUtrRecord() {
   return request<UtrRecord>("/users/me/utr-record");
+}
+export function refreshMyUtrRecord() {
+  return request<UtrRecord>("/users/me/utr-record/refresh", {method:"POST", preservePage:true});
 }
 /** Null means unsynced; an actual zero is preserved. No rating or rank is inferred. */
 export function utrValue(value: number | string | null | undefined, precision?: number): string {

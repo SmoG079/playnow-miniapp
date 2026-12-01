@@ -25,6 +25,7 @@
     { "path": "pages/profile/index" },
     { "path": "pages/profile/edit" },
     { "path": "pages/profile/my-bookings" },
+    { "path": "pages/common/utr-connect" },
     { "path": "pages/profile/utr-record", "style": { "enablePullDownRefresh": true, "navigationBarTextStyle": "white", "navigationBarBackgroundColor": "#183f30" } },
     { "path": "pages/profile/my-posts" },
     { "path": "pages/profile/my-activities", "style": { "enablePullDownRefresh": true } },

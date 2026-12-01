@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from functools import lru_cache
 from typing import Literal
 
@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+
+    # UTR website integration, activated only after isolated acceptance.
+    UTR_ENABLED: bool = False
+    UTR_SESSION_KEY: SecretStr = SecretStr("")
+    UTR_REPORT_SESSION: SecretStr = SecretStr("")
 
     # WeChat Mini Program
     WX_APP_ID: str = ""

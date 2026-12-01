@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import Photo from "./Photo.vue";
+import UtrVerifiedTag from "./UtrVerifiedTag.vue";
 import { cardSchedule, cardCapacity, cardDetails, cardStatus, type ActivityCardData, type ActivityKind } from "../domain/activity-card";
 const props = defineProps<{ item: ActivityCardData; kind: ActivityKind }>();
 const emit = defineEmits<{ (e: "open"): void }>();
@@ -37,7 +38,7 @@ const hostAvatar = computed(() => tournament.value ? (props.item.club_id ? props
         </view>
       </view>
       <view class="card-specs">
-        <view class="card-middle"><view class="event-state" :class="{ 'event-state-active': state.active }"><view v-if="state.active" class="state-dot" /><text>{{ state.label }}</text></view><text v-if="resultCaption" class="card-result">{{ resultCaption }}</text><view v-if="details.tags.length" class="card-tags"><wd-tag v-for="tag in details.tags" :key="tag" size="small" variant="light">{{ tag }}</wd-tag></view></view>
+        <view class="card-middle"><view class="event-state" :class="{ 'event-state-active': state.active }"><view v-if="state.active" class="state-dot" /><text>{{ state.label }}</text></view><text v-if="resultCaption" class="card-result">{{ resultCaption }}</text><view v-if="details.tags.length || (tournament && item.utr_certified)" class="card-tags"><UtrVerifiedTag v-if="tournament && item.utr_certified" /><wd-tag v-for="tag in details.tags" :key="tag" size="small" variant="light">{{ tag }}</wd-tag></view></view>
         <view v-if="details.feeLabel" class="card-fee"><text class="fee-amount">{{ details.feeLabel }}</text><text v-if="details.feeSuffix" class="fee-unit">{{ details.feeSuffix }}</text></view>
       </view>
       <view class="card-bottom">

@@ -1,0 +1,213 @@
+"""UTR integration tests use disposable SQLite and simulated upstream responses."""
+from datetime import timedelta
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from sqlalchemy import select
+
+from app.api.v1 import tournaments, utr
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.security import create_access_token
+from app.models.models import Tournament, TournamentRegistration, User, UtrConnection, UtrScoreJob, UtrSignup
+from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
+from app.services import utr_accounts, utr_scores
+from app.services.utr_profile import normalize_name, normalize_region
+from tests.test_tournaments import db, event, register
+
+
+@pytest.fixture
+def enable_utr(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "UTR_ENABLED", True)
+    monkeypatch.setattr(settings, "UTR_REPORT_SESSION", SecretStr("test-provider-session"))
+    monkeypatch.setattr(settings, "UTR_SESSION_KEY", SecretStr(Fernet.generate_key().decode()))
+
+
+@pytest.mark.asyncio
+async def test_certified_doubles_require_consent_and_confirm_each_player_once(db, enable_utr, monkeypatch):
+    tid, organizer = await event(db, 4, TournamentConfig(discipline="doubles", pairing="random"))
+    tournament = await db.get(Tournament, tid)
+    tournament.utr_certified = True
+    user = await db.get(User, "2")
+    with pytest.raises(HTTPException, match="授权"):
+        await tournaments.register_tournament(tid, RegistrationCommand(), user, db)
+    with pytest.raises(HTTPException, match="绑定"):
+        await tournaments.register_tournament(tid, RegistrationCommand(utr_consent=True), user, db)
+
+    for uid in range(2, 6):
+        identity = str(uid)
+        db.add(UtrConnection(user_id=identity, player_id=str(uid+100), member_id=str(uid+200),
+                             cookies=b"simulated", expires_at=utr_accounts.now()+timedelta(hours=1)))
+        await db.flush()
+        response = await register(db, tid, identity, utr_consent=True)
+        participant = await db.get(TournamentRegistration, response["registration_id"])
+        assert participant.utr_player_id == str(uid+100)
+        assert participant.utr_authorized_at is not None
+    await tournaments.close_registration(tid, organizer, db)
+    await tournaments.create_draw(tid, DrawCommand(idempotency_key="utr-doubles", expected_version=0), organizer, db)
+    await tournaments.publish_draw(tid, VersionCommand(expected_version=1), organizer, db)
+    match, = (await tournaments.get_tournament(tid, organizer, db))["matches"]
+    req = ResultCommand(expected_version=1, winner_id=match["team_b_id"], score="4:6 6:7",
+                        utr_tiebreaks={2:5})
+    assert (await tournaments.record_result(tid, match["id"], req, organizer, db))["utr_sync"] == "queued"
+    await db.commit()
+
+    calls = []
+
+    def deliver(previous, payload, saved, slot, cookies):
+        calls.append((previous, slot))
+        assert (payload["winnerSet1"], payload["loserSet1"], payload["tiebreakerSet2"]) == ("6", "4", "5")
+        if previous == "queued":
+            return None  # Lost receipt. The next operation can only reconcile.
+        if previous == "report_unknown":
+            return {
+                "result_id":900, "statuses":dict.fromkeys(("winner1", "winner2", "loser1", "loser2")),
+                "is_rejected":False, "finalized":False,
+            }
+        statuses = {**saved["statuses"], slot:"accepted"}
+        return {**saved, "statuses":statuses, "finalized":all(statuses.values())}
+
+    monkeypatch.setattr(utr_scores, "deliver", deliver)
+    assert await utr_scores.process_next(db)
+    job = await db.get(UtrScoreJob, match["id"])
+    assert job.status == "report_unknown"
+    assert not await utr_scores.process_next(db)
+    with pytest.raises(HTTPException, match="已开始"):
+        await tournaments.reset_result(tid, match["id"], req.model_copy(update={"reason":"改分"}), organizer, db)
+    job.updated_at = utr_accounts.now() - timedelta(minutes=6)
+    await db.commit()
+    for _ in range(5):
+        processed = await utr_scores.process_next(db)
+        await db.refresh(job)
+        assert processed, (job.status, job.working_slot, calls)
+    assert job.status == "confirmed"
+    assert calls == [("queued", None), ("report_unknown", None), ("confirming", "winner1"),
+                     ("confirming", "winner2"), ("confirming", "loser1"), ("confirming", "loser2")]
+    assert not await utr_scores.process_next(db)
+    detail = await tournaments.get_tournament(tid, organizer, db)
+    assert detail["matches"][0]["utr_sync"] == {"status":"confirmed", "confirmed":4, "players":4}
+
+
+@pytest.mark.asyncio
+async def test_registration_cooldown_survives_request_boundaries(db, enable_utr, monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def __init__(self, email=None, password=None, cookies=None):
+            self.email = email
+            self.clock = (0, 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+        def close(self):
+            pass
+
+        def register_email(self, *, accept_terms):
+            assert accept_terms
+            return {"state":"email_verification_required"}
+
+        def export_cookies(self):
+            return b"mock-cookie-contents"
+
+        def session_status(self):
+            return {"expires_at": None}
+
+        def complete_registration(self, *, profile, survey, player_action, player_id):
+            assert profile["birthday"].isoformat() == "1990-07-10"
+            assert (profile["first_name"], profile["last_name"], profile["location"]) == ("XIAOMING", "OUYANG", "SHANGHAI")
+            assert "region" not in profile
+            assert survey == {"age_started":14,"frequency":2,"matches_count":3,"levels":["4"]}
+            assert player_action == "claim" and player_id == 38011
+            return {"state":"complete", "player_id":38011, "member_id":38012}
+
+        def restore_code_window(self, code, cooldown, _):
+            self.clock = (code, cooldown)
+
+        def send_registration_code(self):
+            calls.append("email-sent")
+            return {"sent":True, "outcome":"sent", "resend_in_seconds":65}
+
+        def resend_registration_code(self):
+            if self.clock[1]:
+                return {"sent":False, "outcome":"tooSoon", "resend_in_seconds":self.clock[1]}
+            return self.send_registration_code()
+
+        def verify_registration_code(self, code):
+            assert code == "012345"
+            assert self.clock[0] > 0
+            return {"verified":True, "outcome":"verified"}
+
+    async def no_rate_limit(*args):
+        pass
+
+    monkeypatch.setattr(utr, "UTR", FakeClient)
+    monkeypatch.setattr(utr_accounts, "UTR", FakeClient)
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    app = FastAPI()
+    app.include_router(utr.router)
+
+    async def use_test_db():
+        try:
+            yield db
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+    app.dependency_overrides[get_db] = use_test_db
+    headers = {"Authorization":"Bearer "+create_access_token("2")}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        invalid = await client.post("/utr/registration", json={"password":"must-not-echo"})
+        assert invalid.status_code == 422
+        assert "must-not-echo" not in invalid.text
+        response = await client.post("/utr/registration", json={
+            "email":"tester@example.com", "password":"FakePassword42", "accept_terms":True,
+        })
+        assert response.json()["state"] == "email_verification_required"
+        row = await db.scalar(select(UtrSignup))
+        assert b"tester@example.com" not in row.session and b"mock-cookie-contents" not in row.session
+        sent = (await client.post("/utr/registration/code")).json()
+        assert sent["sent"] and 0 < sent["code_remaining_seconds"] <= 60
+        denied = (await client.post("/utr/registration/code")).json()
+        assert denied["outcome"] == "tooSoon" and calls == ["email-sent"]
+        checked = (await client.post("/utr/registration/verify", json={"code":"012345"})).json()
+        assert checked["verified"] and checked["code_remaining_seconds"] == 0
+        region = ["上海市", "市辖区"]
+        formatted = await client.post("/utr/registration/format", json={
+            "first_name":"小明","last_name":"欧阳","region":region,
+        })
+        assert formatted.json() == {"first_name":"XIAOMING","last_name":"OUYANG","location":"SHANGHAI"}
+        submit = {
+            "profile":{"first_name":"小明","last_name":"欧阳","location":"BEIJING","region":region,
+                       "phone":"+8613800000000","phone_country":"CN","gender":"F","birthday":"1990-07-10"},
+            "survey":{"age_started":14,"frequency":2,"matches_count":3,"levels":["4"]},
+            "player_action":"claim","player_id":"38011",
+        }
+        assert (await client.post("/utr/registration/complete", json=submit)).status_code == 422
+        submit["profile"]["location"] = formatted.json()["location"]
+        completed = await client.post("/utr/registration/complete", json=submit)
+        assert completed.json() == {"state":"complete", "bound":True, "player_id":"38011"}
+        connection = await db.get(UtrConnection, "2")
+        assert connection.player_id == "38011" and connection.member_id == "38012"
+        assert b"mock-cookie-contents" not in connection.cookies
+        assert await db.get(UtrSignup, "2") is None
+
+def test_utr_name_and_region_normalization():
+    assert normalize_name("单", surname=True) == "SHAN"
+    assert normalize_name("Anne-Marie") == "ANNE-MARIE"
+    assert normalize_region(["陕西省", "西安市"]) == "XI'AN"
+    assert normalize_region(["香港特别行政区", "香港岛", "中西区"]) == "HONG KONG"
+    assert normalize_region(["河南省", "省直辖县级行政区划", "济源市"]) == "JIYUAN"
+    assert normalize_region(["福建省", "厦门市"]) == "XIAMEN"
+    with pytest.raises(ValueError, match="具体城市"):
+        normalize_region(["河南省", "省直辖县级行政区划"])
+    with pytest.raises(ValueError, match="核对姓名"):
+        normalize_name("李123")

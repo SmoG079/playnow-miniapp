@@ -360,3 +360,10 @@ async def _maintain_activity_transfers_impl():
 @celery_app.task(name="app.tasks.tasks.maintain_activity_transfers")
 def maintain_activity_transfers():
     return run_async_task(_maintain_activity_transfers_impl)
+
+
+@celery_app.task(name="app.tasks.tasks.maintain_utr")
+def maintain_utr():
+    from app.services.utr_scores import maintain
+
+    return run_async_task(maintain, task_session_factory.get() or async_session_factory)

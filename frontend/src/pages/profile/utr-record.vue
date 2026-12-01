@@ -5,10 +5,32 @@ import AppShell from "../../components/AppShell.vue";
 import MainHeader from "../../components/MainHeader.vue";
 import Photo from "../../components/Photo.vue";
 import { useSession } from "../../stores/session";
-import { getMyUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE, type UtrRecord } from "../../services/utr-record";
+import { getMyUtrRecord, refreshMyUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE, type UtrRecord } from "../../services/utr-record";
+import { utrStatus } from "../../services/utr";
+import { localTime } from "../../services/tournaments";
 const session = useSession();
 const record = ref<UtrRecord | null>(null);
 const loading = ref(true), denied = ref(false), error = ref("");
+const canRefresh = ref(false), refreshing = ref(false), refreshError = ref("");
+async function refreshUtr() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  refreshError.value = "";
+  const current = version;
+  try {
+    const account = await utrStatus();
+    if (!account.session_ready) {
+      uni.navigateTo({url:"/pages/common/utr-connect", events:{utrBound:()=>{void refreshUtr()}}});
+      return;
+    }
+    const next = await refreshMyUtrRecord();
+    if (current === version) record.value = next;
+  } catch (cause:any) {
+    if (current === version) refreshError.value = cause.message || "UTR 刷新失败，请稍后重试";
+  } finally {
+    refreshing.value = false;
+  }
+}
 const stats = computed(() => record.value);
 const unsynced = computed(() => stats.value && [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null));
 let version = 0;
@@ -22,6 +44,7 @@ async function load() {
     if (current !== version) return;
     if (!user) { error.value = "无法确认登录信息，请重新加载"; return; }
     if (user.role !== "platform_admin") { denied.value = true; return; }
+    void utrStatus().then(account=>{ if(current===version) canRefresh.value=account.enabled; }).catch(()=>{});
     const result = await getMyUtrRecord();
     if (current === version && session.loggedIn && session.user?.id === user.id && session.isPlatformAdmin) record.value = result;
   } catch (cause: any) {
@@ -46,12 +69,17 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
         <view class="utr-hero-footer"><text class="utr-source-brand">UTR 数据</text><text>我的球员档案</text></view>
       </view>
       <view class="utr-body">
+        <view v-if="canRefresh" class="utr-heading utr-refresh">
+          <text class="utr-section-caption">{{ record.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
+          <wd-button size="small" variant="plain" :loading="refreshing" @click="refreshUtr">刷新 UTR 数据</wd-button>
+        </view>
+        <text v-if="refreshError" class="utr-unsynced">{{refreshError}}</text>
         <text v-if="unsynced" class="utr-unsynced">暂无已同步的 UTR 战绩</text>
         <view class="utr-heading"><text class="utr-section-title">比赛数据</text><text class="utr-section-caption">累计战绩</text></view>
         <view class="utr-stat-card"><view class="utr-total"><view><text class="utr-total-label">比赛总场次</text></view><view class="utr-count"><text class="utr-count-value">{{ utrValue(stats?.matches_played) }}</text><text class="utr-unit">场</text></view></view><view class="utr-winloss"><view class="utr-result"><view><text class="utr-result-label">获胜</text></view><view class="utr-count"><text class="utr-result-value">{{ utrValue(stats?.wins) }}</text><text class="utr-unit">场</text></view></view><view class="utr-result"><view><text class="utr-result-label utr-result-loss">失利</text></view><view class="utr-count"><text class="utr-result-value">{{ utrValue(stats?.losses) }}</text><text class="utr-unit">场</text></view></view></view></view>
-        <view class="utr-heading utr-ranking-heading"><text class="utr-section-title">世界排名</text><text class="utr-section-caption">年龄组 · {{ stats?.age_group || '—' }}</text></view>
-        <view class="utr-ranking-card"><view class="utr-rank-symbol"><wd-icon name="trophy" size="23px" color="var(--playnow-brand)" /></view><view class="utr-rank-copy"><view class="utr-rank-number"><text v-if="stats?.world_rank !== null && stats?.world_rank !== undefined" class="utr-hash">#</text><text>{{ utrRank(stats?.world_rank) }}</text></view><text class="utr-rank-caption">所在年龄段世界排名</text></view></view>
-        <view class="utr-note"><view class="utr-note-heading"><wd-icon name="info-circle" size="13px" /><text>数据说明</text></view><text class="utr-note-copy">{{ UTR_SOURCE_NOTE }}</text></view>
+        <view class="utr-heading utr-ranking-heading"><text class="utr-section-title">{{record.utr_synced_at ? '世界活跃度排名' : '世界排名'}}</text><text class="utr-section-caption">年龄组 · {{ stats?.age_group || '—' }}</text></view>
+        <view class="utr-ranking-card"><view class="utr-rank-symbol"><wd-icon name="trophy" size="23px" color="var(--playnow-brand)" /></view><view class="utr-rank-copy"><view class="utr-rank-number"><text v-if="stats?.world_rank !== null && stats?.world_rank !== undefined" class="utr-hash">#</text><text>{{ utrRank(stats?.world_rank) }}</text></view><text class="utr-rank-caption">{{record.utr_synced_at ? '所在年龄组的 UTR 活跃度排名' : '所在年龄段世界排名'}}</text></view></view>
+        <view class="utr-note"><view class="utr-note-heading"><wd-icon name="info-circle" size="13px" /><text>数据说明</text></view><text class="utr-note-copy">{{ record.utr_synced_at ? "排名来自 UTR 档案的活跃度统计。" : UTR_SOURCE_NOTE }}</text></view>
         <view class="utr-page-footer"><text class="utr-footer-brand">PLAYNOW</text><text>每一次上场，都有记录。</text></view>
       </view>
     </template>
@@ -67,4 +95,5 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
 .utr-body{padding:22px 16px 24px;}.utr-unsynced{display:block;padding:10px 12px;margin-bottom:18px;border:1px solid var(--playnow-card-border);border-radius:10px;background:#fff;color:var(--playnow-muted);font-size:12px;line-height:20px;}.utr-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:12px;}.utr-section-title{font-size:17px;font-weight:650;line-height:24px;}.utr-section-caption{font-size:12px;color:var(--playnow-muted);line-height:18px;}.utr-stat-card{overflow:hidden;border:1px solid var(--playnow-card-border);border-radius:var(--playnow-card-radius);background:#fff;}.utr-total{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:18px;}.utr-overline{display:block;font-size:12px;line-height:14px;letter-spacing:0;color:var(--playnow-muted);margin-bottom:5px;}.utr-total-label{font-size:14px;line-height:20px;}.utr-count{display:flex;align-items:baseline;gap:4px;min-width:0;}.utr-count-value{font-size:37px;font-weight:600;line-height:41px;letter-spacing:-1px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}.utr-unit{font-size:12px;line-height:18px;color:var(--playnow-muted);}.utr-winloss{display:flex;padding:15px 0;background:#fbfdfe;border-top:1px solid var(--playnow-card-border);}.utr-result{flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 18px;}.utr-result+.utr-result{border-left:1px solid var(--playnow-card-border);}.utr-result-label{display:block;font-size:12px;line-height:18px;}.utr-result-label::before{content:'';display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:5px;background:var(--playnow-brand);vertical-align:middle;}.utr-result-loss::before{background:#c96667;}.utr-result-en{display:block;margin-left:10px;font-size:12px;line-height:14px;letter-spacing:1.2px;color:var(--playnow-muted);}.utr-result-value{font-size:28px;font-weight:600;line-height:34px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
 .utr-ranking-heading{margin-top:24px;}.utr-ranking-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 18px;border:1px solid var(--playnow-card-border);border-radius:var(--playnow-card-radius);background:#fff;}.utr-rank-symbol{display:flex;flex-direction:column;align-items:flex-start;gap:7px;flex:none;}.utr-rank-en{font-size:12px;line-height:14px;letter-spacing:0;color:var(--playnow-muted);}.utr-rank-copy{min-width:0;text-align:right;}.utr-rank-number{font-size:35px;font-weight:600;line-height:44px;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}.utr-hash{font-size:20px;color:var(--playnow-brand);margin-right:3px;}.utr-rank-caption{display:block;font-size:12px;line-height:16px;color:var(--playnow-muted);margin-top:5px;}.utr-note{padding:13px 3px 0;color:var(--playnow-muted);}.utr-note-heading{display:flex;align-items:center;gap:5px;font-size:12px;line-height:18px;}.utr-note-copy{display:block;margin-top:5px;font-size:12px;line-height:1.85;overflow-wrap:anywhere;}.utr-page-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--playnow-card-border);margin-top:22px;padding-top:13px;color:var(--playnow-muted);font-size:12px;line-height:18px;}.utr-footer-brand{font-weight:600;letter-spacing:0;color:var(--playnow-text);}.utr-feedback{display:flex;flex-direction:column;align-items:center;gap:16px;padding:80px 20px;color:var(--playnow-muted);font-size:14px;line-height:24px;background:var(--playnow-bg);}
 @media(max-width:350px){.utr-hero{padding:12px 16px 16px;}.utr-rating-row{gap:8px;}.utr-rating-number{font-size:56px;}.utr-ntrp{width:90px;padding-left:14px;}.utr-ntrp-value{font-size:36px;}.utr-ranking-card{padding:17px 13px;gap:7px;}.utr-rank-number{font-size:29px;}.utr-body{padding:20px 13px 24px;}.utr-result{padding:0 12px;}.utr-result-value{font-size:25px;}}
+.utr-refresh{align-items:center;flex-wrap:wrap}.utr-refresh .utr-section-caption{flex:1;min-width:120px}
 </style>

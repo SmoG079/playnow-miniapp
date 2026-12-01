@@ -11,7 +11,7 @@ from fastapi.responses import Response, FileResponse
 from app.models.models import PrivateUpload, Club
 from app.core.logger import setup_logging, RequestLogMiddleware, get_logger
 from app.api.deps import get_current_user
-from app.api.v1 import sharing, auth, users, clubs, venues, bookings, posts, tournaments, activities, discovery, applications, messages
+from app.api.v1 import sharing, auth, users, clubs, venues, bookings, posts, tournaments, activities, discovery, applications, messages, utr
 from app.services import storage
 
 settings = get_settings()
@@ -75,6 +75,7 @@ app.include_router(wallet.router, prefix=api_prefix)
 app.include_router(auth.router, prefix=api_prefix)
 app.include_router(sharing.router, prefix=api_prefix)
 app.include_router(users.router, prefix=api_prefix)
+app.include_router(utr.router, prefix=api_prefix)
 app.include_router(clubs.router, prefix=api_prefix)
 app.include_router(venues.router, prefix=api_prefix)
 app.include_router(bookings.router, prefix=api_prefix)
