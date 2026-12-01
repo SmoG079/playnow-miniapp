@@ -13,7 +13,7 @@ from app.core.rate_limit import check_rate_limit
 from app.models.models import User, UtrConnection, UtrSignup
 from app.services import utr_accounts as accounts
 from app.services.utr_profile import normalize_name, normalize_region
-from app.services.utr_website.client import UTR
+from app.services.utr_website.client import UTR, UTRHTTPError, UTRLoginError
 
 
 class PrivateInputRoute(APIRoute):
@@ -106,7 +106,18 @@ async def start(req, user, db, *, create):
             result = utr.register_email(accept_terms=req.accept_terms)
             if result["state"] != "sign_in_required":
                 return result
-        identity = utr.login(force=True)
+        try:
+            identity = utr.login(force=True)
+        except UTRLoginError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except UTRHTTPError as exc:
+            if exc.status_code in (400, 401, 422):
+                raise HTTPException(409, "UTR 未接受登录，请核对邮箱和密码，并确认账号已激活。") from None
+            if exc.status_code == 403:
+                raise HTTPException(409, "UTR 拒绝本次登录，请登录 UTR 官网检查账号状态或完成安全验证。") from None
+            if exc.status_code >= 500:
+                raise HTTPException(502, "UTR 登录服务暂时不可用，请稍后重试。") from None
+            raise
         return utr.get_registration_status() if not identity.get("player_id") else {
             **identity, "state": "complete",
         }

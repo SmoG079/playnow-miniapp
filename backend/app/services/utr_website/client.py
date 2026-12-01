@@ -25,6 +25,10 @@ class UTRAuthError(UTRError):
     pass
 
 
+class UTRLoginError(UTRAuthError):
+    """Login failure with an app-authored message safe to show to the account owner."""
+
+
 class UTRHTTPError(UTRError):
     def __init__(self, method: str, path: str, response: requests.Response):
         self.status_code = response.status_code
@@ -249,10 +253,13 @@ class UTR(RegistrationMixin):
         try:
             body = _json_object(response, "登录")
             if body.get("mfaToken"):
-                raise UTRAuthError("UTR 要求多因素认证，请通过官网完成，不会自动重试")
+                raise UTRLoginError("UTR 要求额外的安全验证，请先在 UTR 官网完成验证后再试。")
             if self.session_status()["state"] != "unverified":
-                raise UTRAuthError("UTR 未签发有效的 jwt Cookie")
-            self._set_account(body.get("member", body))
+                raise UTRLoginError("UTR 未返回有效登录会话，请先确认能在 UTR 官网正常登录，再回到小程序重试。")
+            try:
+                self._set_account(body.get("member", body))
+            except UTRAuthError:
+                raise UTRLoginError("无法核对 UTR 账号身份，请确认使用的是本人 UTR 账号。") from None
         except UTRError:
             self._invalidate()
             raise

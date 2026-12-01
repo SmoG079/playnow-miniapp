@@ -1,12 +1,15 @@
 """Real authentication and role boundaries for the UTR preview; no fake results."""
 from decimal import Decimal
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from httpx import AsyncClient, ASGITransport
-from app.api.v1 import users
+from pydantic import SecretStr
+from app.api.v1 import tournaments, users
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models.models import User, UserRole, UserUtrRecord
+from app.models.models import User, UserRole, UserUtrRecord, UtrConnection
 from tests.test_post_booking_permissions import db
 
 
@@ -35,6 +38,63 @@ async def test_utr_record_requires_authenticated_platform_admin(db):
         # Changing the stored role revokes access even with the same valid token.
         admin.role = UserRole.user; await db.commit()
         assert (await client.get('/users/me/utr-record', headers=headers)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch):
+    app = FastAPI()
+    app.include_router(users.router)
+    app.include_router(tournaments.router)
+    app.dependency_overrides[get_db] = lambda: db
+    viewer = await db.get(User, '2')
+    other = await db.get(User, '1')
+    other.utr_rating = Decimal('8.00')
+    viewer.utr_rating = Decimal('3.00')
+    db.add(UtrConnection(user_id=viewer.id, player_id="123", member_id="456", cookies=b"test"))
+    await db.commit()
+
+    class BoundClient:
+        def get_profile(self):
+            return {"player_id": 123, "member_id": 456, "rating": 3.17, "played": 5, "won": 1,
+                    "lost": 4, "activity_rank": None, "activity_rank_label": None}
+
+        def export_cookies(self):
+            return b"updated test session"
+
+        def session_status(self):
+            return {"expires_at": None}
+
+    async def upstream(client, operation):
+        return operation(client)
+
+    async def rate_limit(*args):
+        pass
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "UTR_ENABLED", False)
+    monkeypatch.setattr(settings, "UTR_SESSION_KEY", SecretStr(Fernet.generate_key().decode()))
+    monkeypatch.setattr(users.utr_accounts, "restore", lambda _: BoundClient())
+    monkeypatch.setattr(users.utr_accounts, "upstream", upstream)
+    monkeypatch.setattr(users, "check_rate_limit", rate_limit)
+    path = "/users/me/utr-record"
+    trial = {"mini_program_env": "trial", "user_id": other.id}
+    headers = {"Authorization": "Bearer " + create_access_token(viewer.id)}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated") as client:
+        assert (await client.get(path, headers=headers, params=trial)).status_code == 403
+        monkeypatch.setattr(settings, "UTR_ENABLED", True)
+        assert (await client.get(path, params=trial)).status_code == 401
+        for env in ("", "release", "develop"):
+            params = {"mini_program_env": env}
+            assert (await client.get(path, headers=headers, params=params)).status_code == 403
+            assert (await client.post(path + "/refresh", headers=headers, params=params)).status_code == 403
+        before = await client.get(path, headers=headers, params=trial)
+        assert before.status_code == 200 and before.json()["rating"] == 3.0
+        refreshed = await client.post(path + "/refresh", headers=headers, params=trial)
+        assert refreshed.status_code == 200 and refreshed.json()["rating"] == 3.17
+        assert refreshed.json()["matches_played"] == 5
+        assert other.utr_rating == Decimal('8.00')
+        assert (await client.post("/tournaments/1/matches/1/utr-retry", headers=headers, params=trial)).status_code == 403
 
 
 @pytest.mark.asyncio

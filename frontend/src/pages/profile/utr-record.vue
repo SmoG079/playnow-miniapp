@@ -5,25 +5,42 @@ import AppShell from "../../components/AppShell.vue";
 import MainHeader from "../../components/MainHeader.vue";
 import Photo from "../../components/Photo.vue";
 import { useSession } from "../../stores/session";
-import { getMyUtrRecord, refreshMyUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE, type UtrRecord } from "../../services/utr-record";
-import { utrStatus } from "../../services/utr";
+import { canAccessUtrRecord, getMyUtrRecord, refreshMyUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE, type UtrRecord } from "../../services/utr-record";
+import { utrStatus, type UtrAccount } from "../../services/utr";
 import { localTime } from "../../services/tournaments";
 const session = useSession();
 const record = ref<UtrRecord | null>(null);
 const loading = ref(true), denied = ref(false), error = ref("");
-const canRefresh = ref(false), refreshing = ref(false);
+const account = ref<UtrAccount | null>(null), refreshing = ref(false);
+const utrAction = computed(() => !account.value?.bound ? "绑定 UTR 账号" :
+  account.value.session_ready ? "刷新 UTR 数据" : "重新登录 UTR");
+let visible = false;
+let syncAfterBindingFor: string | undefined;
+
+function syncAfterBinding() {
+  if (!visible || loading.value || !record.value || !syncAfterBindingFor || session.user?.id !== syncAfterBindingFor) return;
+  syncAfterBindingFor = undefined;
+  void refreshUtr();
+}
+
 async function refreshUtr() {
   if (refreshing.value) return;
   refreshing.value = true;
   const current = version;
+  const owner = session.user?.id;
   try {
-    const account = await utrStatus().catch(() => null);
-    if (account && !account.session_ready) {
-      uni.navigateTo({url:"/pages/common/utr-connect", events:{utrBound:()=>{void refreshUtr()}}});
+    const state = await utrStatus().catch(() => null);
+    if (current !== version || !session.loggedIn || session.user?.id !== owner) return;
+    if (state && !state.session_ready) {
+      uni.navigateTo({ url: "/pages/common/utr-connect", events: { utrBound: () => {
+        syncAfterBindingFor = owner;
+        syncAfterBinding();
+      } } });
       return;
     }
+    if (state) account.value = state;
     const next = await refreshMyUtrRecord();
-    if (current === version) {
+    if (current === version && session.loggedIn && session.user?.id === owner) {
       record.value = next;
       uni.showToast({ title: next.refresh_deferred ? "已保留上次同步数据" : "UTR 数据已同步",
         icon: next.refresh_deferred ? "none" : "success" });
@@ -37,26 +54,35 @@ async function refreshUtr() {
 const stats = computed(() => record.value);
 const unsynced = computed(() => stats.value && [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null));
 let version = 0;
-function stop() { version++; record.value = null; }
+function stop() { visible = false; version++; record.value = null; }
 async function load() {
   const current = ++version;
   record.value = null; loading.value = true; denied.value = false; error.value = "";
+  account.value = null;
   if (!session.requireLogin("/pages/profile/utr-record")) { loading.value = false; return; }
   try {
     const user = await session.fetchUser();
     if (current !== version) return;
     if (!user) { error.value = "无法确认登录信息，请重新加载"; return; }
-    if (user.role !== "platform_admin") { denied.value = true; return; }
-    void utrStatus().then(account=>{ if(current===version) canRefresh.value=account.enabled; }).catch(()=>{});
+    if (!canAccessUtrRecord(user.role)) { denied.value = true; return; }
+    void utrStatus().then(state => {
+      if (current !== version || session.user?.id !== user.id) return;
+      account.value = state;
+    }).catch(() => {});
     const result = await getMyUtrRecord();
-    if (current === version && session.loggedIn && session.user?.id === user.id && session.isPlatformAdmin) record.value = result;
+    if (current === version && session.loggedIn && session.user?.id === user.id && canAccessUtrRecord(session.user.role)) record.value = result;
   } catch (cause: any) {
     if (current !== version) return;
     if (cause.statusCode === 403) denied.value = true;
     else error.value = cause.message || "战绩暂时无法加载，请稍后重试";
-  } finally { if (current === version) loading.value = false; }
+  } finally {
+    if (current === version) {
+      loading.value = false;
+      syncAfterBinding();
+    }
+  }
 }
-onShow(load); onHide(stop); onUnload(stop);
+onShow(() => { visible = true; void load(); }); onHide(stop); onUnload(stop);
 onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
 </script>
 <template>
@@ -72,9 +98,9 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
         <view class="utr-hero-footer"><text class="utr-source-brand">UTR 数据</text><text>我的球员档案</text></view>
       </view>
       <view class="utr-body">
-        <view v-if="canRefresh" class="utr-heading utr-refresh">
-          <text class="utr-section-caption">{{ record.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
-          <wd-button size="small" variant="plain" :loading="refreshing" @click="refreshUtr">刷新 UTR 数据</wd-button>
+        <view v-if="account?.enabled" class="utr-heading utr-refresh">
+          <text class="utr-section-caption">{{ !account.bound ? '绑定后可同步本人 UTR 战绩' : record.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
+          <wd-button size="small" variant="plain" :loading="refreshing" @click="refreshUtr">{{ utrAction }}</wd-button>
         </view>
         <text v-if="unsynced" class="utr-unsynced">暂无已同步的 UTR 战绩</text>
         <view class="utr-heading"><text class="utr-section-title">比赛数据</text><text class="utr-section-caption">累计战绩</text></view>

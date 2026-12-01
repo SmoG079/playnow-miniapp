@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { utrValue, utrRank, UTR_SOURCE_NOTE } from "../src/services/utr-record";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { canAccessUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE } from "../src/services/utr-record";
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(["trial", "release", "develop", undefined])("only opens non-admin access in %s trial builds", (envVersion) => {
+  vi.stubGlobal("uni", { getAccountInfoSync: () => ({ miniProgram: { envVersion } }) });
+  expect(canAccessUtrRecord("user")).toBe(envVersion === "trial");
+  expect(canAccessUtrRecord("club_admin")).toBe(envVersion === "trial");
+  expect(canAccessUtrRecord("platform_admin")).toBe(true);
+});
 describe("UTR record values", () => {
   it("preserves real zeros and leaves unsynced values empty", () => {
     expect(utrValue(0)).toBe("0"); expect(utrValue(0, 2)).toBe("0.00");

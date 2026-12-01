@@ -113,7 +113,7 @@ async function act(action:() => Promise<void>) {
   busy.value = true;
   error.value = "";
   try { await action(); }
-  catch (cause:any) { error.value = cause.message || "UTR 暂时无法处理，请重试"; }
+  catch (cause:any) { error.value = cause?.message || "UTR 暂时无法处理，请重试"; }
   finally { busy.value = false; }
 }
 async function sendCode() {
@@ -145,7 +145,10 @@ function submitAccount() {
   const body = { email:email.value.trim(), password:password.value, accept_terms:accepted.value };
   password.value = "";
   return act(async () => {
-    const result = await utrCommand(signup ? "registration" : "login", body);
+    const result = await utrCommand(signup ? "registration" : "login", body).catch(cause => {
+      if (signup) throw cause;
+      throw new Error(`登录失败：${cause?.message || "UTR 暂时无法登录，请稍后重试。"}`);
+    });
     pending.value = !result.bound;
     await advance(result, true);
   });
@@ -245,6 +248,7 @@ onUnload(stop);
           <view class="switch-row consent"><text>我同意 UTR 服务条款和隐私政策</text><wd-switch v-model="accepted" /></view>
           <view class="terms"><wd-button size="small" variant="text" @click="copyTerms('terms-of-service')">复制服务条款链接</wd-button><wd-button size="small" variant="text" @click="copyTerms('privacy-policy')">复制隐私政策链接</wd-button></view>
         </template>
+        <view v-if="step==='login' && error" class="utr-error login-error" role="alert">{{error}}</view>
         <wd-button block :loading="busy" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
         <wd-button block variant="text" @click="open('choose')">返回账号选项</wd-button>
       </view>
@@ -308,7 +312,7 @@ onUnload(stop);
         <wd-button block :disabled="!options || formatting > 0 || locationPending" :loading="busy" @click="submitProfile">完成注册并绑定</wd-button>
         <wd-button block variant="text" @click="act(async () => advance(await utrRegistration()))">核对注册进度</wd-button>
       </template>
-      <view v-if="error" class="utr-error" role="alert">{{error}}</view>
+      <view v-if="step!=='login' && error" class="utr-error" role="alert">{{error}}</view>
     </view>
   </AppShell>
 </template>
@@ -404,4 +408,5 @@ onUnload(stop);
 .choice{display:flex;min-height:44px}
 .name-hint{margin-top:6px}
 .utr-error{margin:12px 0;color:#a52b2b}
+.login-error{margin:0}
 </style>

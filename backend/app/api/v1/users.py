@@ -5,9 +5,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, literal, String, union_all, cast, or_, case, and_
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limit import check_rate_limit
-from app.api.deps import get_current_user, get_platform_admin, _v
+from app.api.deps import get_current_user, _v
 from app.models.models import (
     User, UserUtrRecord, UtrConnection, ClubMember, Notification, BookingOrder, Venue, Club,
     VenueTimeSlot, OrderStatus, MatchPost, MatchRegistration, Tournament, TournamentRegistration,
@@ -24,8 +25,18 @@ from app.services.utr_records import import_utr_snapshot
 router = APIRouter(prefix="/users", tags=["users"])
 
 
+async def get_utr_record_user(
+    current_user: User = Depends(get_current_user),
+    mini_program_env: str = Query(""),
+) -> User:
+    # The client environment is a rollout signal. The authenticated user ID scopes all data access.
+    if _v(current_user.role) == "platform_admin" or (mini_program_env == "trial" and get_settings().UTR_ENABLED):
+        return current_user
+    raise HTTPException(403, "当前版本仅系统管理员可查看 UTR 战绩")
+
+
 @router.get("/me/utr-record", response_model=UserUtrRecordResponse)
-async def my_utr_record(current_user: User = Depends(get_platform_admin), db: AsyncSession = Depends(get_db)):
+async def my_utr_record(current_user: User = Depends(get_utr_record_user), db: AsyncSession = Depends(get_db)):
     """Read stored official UTR values; never derive results or rank locally."""
     stats = await db.get(UserUtrRecord, current_user.id)
     return UserUtrRecordResponse(
@@ -37,7 +48,7 @@ async def my_utr_record(current_user: User = Depends(get_platform_admin), db: As
 
 
 @router.post("/me/utr-record/refresh", response_model=UserUtrRecordResponse)
-async def refresh_my_utr_record(current_user: User = Depends(get_platform_admin), db: AsyncSession = Depends(get_db)):
+async def refresh_my_utr_record(current_user: User = Depends(get_utr_record_user), db: AsyncSession = Depends(get_db)):
     await utr_accounts.lock_user(db, current_user.id)
     connection = await db.get(UtrConnection, current_user.id, with_for_update=True)
     try:

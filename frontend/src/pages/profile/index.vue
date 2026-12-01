@@ -5,6 +5,7 @@ import MainHeader from "../../components/MainHeader.vue";
 import AppShell from "../../components/AppShell.vue";
 import { useSession } from "../../stores/session";
 import { identityLabels } from "../../domain/my-activities";
+import { canAccessUtrRecord } from "../../services/utr-record";
 import { openPage } from "../../utils/navigation";
 import { enableActivitySharing, homeShare } from "../../utils/share";
 
@@ -18,8 +19,8 @@ const allowed = ref(false);
 const utrAccessVerified = ref(false);
 async function refreshProfile() {
   utrAccessVerified.value = false;
-  try { const user = await s.fetchUser(); utrAccessVerified.value = user?.role === "platform_admin"; }
-  catch { /* Keep the administrator-only entry hidden until a successful refresh. */ }
+  try { const user = await s.fetchUser(); utrAccessVerified.value = !!user && canAccessUtrRecord(user.role); }
+  catch { /* Keep the entry hidden until the session is verified. */ }
 }
 onShow(() => {
   allowed.value = false;
@@ -89,12 +90,12 @@ function openPrivacy() {
             ><text class="page-title compact">{{
               s.user?.nickname || "网球爱好者"
             }}</text
-            ><view class="identity-tags">
+            ><view v-if="identities.length || s.user?.ntrp_level" class="identity-tags">
               <text v-for="identity in identities" :key="identity" class="tag identity-tag">{{ identity }}</text>
               <text v-if="s.user?.ntrp_level" class="tag yellow">NTRP {{ s.user.ntrp_level }}</text>
             </view></view
           ><wd-icon name="arrow-right" size="18px" color="var(--playnow-muted)" /></view
-        ><view v-if="utrAccessVerified && s.isPlatformAdmin" class="utr-entry-card" role="button" aria-label="我的 UTR 战绩" @click="openPage('/pages/profile/utr-record')"><view class="utr-entry-mark">UTR</view><view class="utr-entry-copy"><text class="utr-entry-title">我的 UTR 战绩</text><text class="utr-entry-subtitle">积分 · 等级 · 战绩 · 世界排名</text></view><wd-icon name="arrow-right" size="18px" color="var(--playnow-brand)" /></view><view class="profile-menu-list">
+        ><view v-if="utrAccessVerified && canAccessUtrRecord(s.user.role)" class="utr-entry-card" role="button" aria-label="我的 UTR 战绩" @click="openPage('/pages/profile/utr-record')"><view class="utr-entry-mark">UTR</view><view class="utr-entry-copy"><text class="utr-entry-title">我的 UTR 战绩</text><text class="utr-entry-subtitle">积分 · 等级 · 战绩 · 世界排名</text></view><wd-icon name="arrow-right" size="18px" color="var(--playnow-brand)" /></view><view class="profile-menu-list">
           <view v-for="m in menus" :key="m[2]" class="profile-menu-card">
             <wd-cell :title="m[1]" :prefix-icon="m[0]" icon-size="22px"
               title-width="calc(100% - 40px)" center is-link :border="false"

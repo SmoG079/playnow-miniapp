@@ -15,11 +15,28 @@ export interface UtrRecord extends UtrStats {
   ntrp_level: number | null;
 }
 export const UTR_SOURCE_NOTE = "所有数据（包括世界排名）均来自 UTR 官网。世界排名仅代表所在年龄段在 UTR 系统中按积分排序产生的世界排名，不能严格代表真实水平差异。";
+
+function isUtrTrial() {
+  try {
+    return uni.getAccountInfoSync?.()?.miniProgram?.envVersion === "trial";
+  } catch {
+    return false;
+  }
+}
+
+export function canAccessUtrRecord(role?: string) {
+  return role === "platform_admin" || isUtrTrial();
+}
+
+function utrRecordPath(refresh = false) {
+  return `/users/me/utr-record${refresh ? "/refresh" : ""}${isUtrTrial() ? "?mini_program_env=trial" : ""}`;
+}
+
 export function getMyUtrRecord() {
-  return request<UtrRecord>("/users/me/utr-record");
+  return request<UtrRecord>(utrRecordPath());
 }
 export function refreshMyUtrRecord() {
-  return request<UtrRecord>("/users/me/utr-record/refresh", {method:"POST", preservePage:true});
+  return request<UtrRecord>(utrRecordPath(true), {method:"POST", preservePage:true});
 }
 /** Null means unsynced; an actual zero is preserved. No rating or rank is inferred. */
 export function utrValue(value: number | string | null | undefined, precision?: number): string {

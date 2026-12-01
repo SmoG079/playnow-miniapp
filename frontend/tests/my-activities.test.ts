@@ -5,7 +5,8 @@ describe("personal activity presentation", () => {
     expect(identityLabels({role:"platform_admin",roles:["platform_admin","club_admin"],managed_club_ids:[1]})).toEqual(["系统管理员","俱乐部管理员"]);
     expect(identityLabels({role:"platform_admin"})).toEqual(["系统管理员"]);
     expect(identityLabels({role:"club_admin"})).toEqual(["俱乐部管理员"]);
-    expect(identityLabels({role:"user"})).toEqual(["用户"]);
+    expect(identityLabels({role:"user"})).toEqual([]);
+    expect(identityLabels(null)).toEqual([]);
   });
   it("separates approval, capacity and payment instead of calling every applicant successful", () => {
     const base = {kind:"tournament",status:"open"};

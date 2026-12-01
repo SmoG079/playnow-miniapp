@@ -5,7 +5,7 @@ export function identityLabels(user: { role?: string; roles?: string[]; managed_
   const labels = [];
   if (roles.has("platform_admin")) labels.push("系统管理员");
   if (roles.has("club_admin")) labels.push("俱乐部管理员");
-  return labels.length ? labels : ["用户"];
+  return labels;
 }
 export function registrationLabel(item: any): string {
   const r = item.registration;

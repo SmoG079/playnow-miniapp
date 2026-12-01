@@ -1,4 +1,5 @@
 """UTR integration tests use disposable SQLite and simulated upstream responses."""
+import json
 from datetime import timedelta
 
 import pytest
@@ -6,6 +7,8 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
+from requests import Response
+from requests.cookies import create_cookie
 from sqlalchemy import select
 
 from app.api.v1 import tournaments, utr
@@ -16,8 +19,7 @@ from app.models.models import Notification, Tournament, TournamentRegistration, 
 from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
-from app.services.utr_website.client import UTRHTTPError
-from requests import Response
+from app.services.utr_website.client import UTR, UTRHTTPError
 from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
@@ -134,6 +136,54 @@ async def test_refresh_failure_keeps_existing_record_and_alerts_once(db, enable_
     alert, = (await db.scalars(select(Notification).where(Notification.title.like("UTR %")))).all()
     assert alert.user_id == operator.id and "RuntimeError" in alert.content
     assert "private upstream data" not in alert.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["1", "2"])
+async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, enable_utr, monkeypatch, user_id):
+    class LoginResponse(Response):
+        def __init__(self, status_code, body):
+            super().__init__()
+            self.status_code = status_code
+            self._content = json.dumps(body).encode()
+
+    member = {"id": 456, "email": "player@example.com", "claimedPlayer": {"playerId": 123}}
+    cookie_value = "upstream-session-must-not-be-returned"
+
+    def login_request(client, method, _origin, path, *, authenticated, payload):
+        assert (method, path, authenticated) == ("POST", "/api/v1/auth/login", False)
+        attempt = payload["password"]
+        if attempt == "wrong-password":
+            return LoginResponse(401, {"message": "untrusted upstream response"})
+        if attempt == "mfa-required":
+            return LoginResponse(200, {"mfaToken": "private-mfa-token"})
+        if attempt == "valid-session":
+            client._session.cookies.set_cookie(create_cookie("jwt", cookie_value, domain=".utrsports.net", secure=True))
+        return LoginResponse(200, {"member": member})
+
+    async def no_rate_limit(*args):
+        pass
+
+    monkeypatch.setattr(UTR, "_request", login_request)
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    app = FastAPI()
+    app.include_router(utr.router)
+    app.dependency_overrides[get_db] = lambda: db
+    headers = {"Authorization": "Bearer " + create_access_token(user_id)}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        assert (await client.get("/utr/status")).json()["bound"] is False
+        for password, reason in [("wrong-password", "邮箱和密码"), ("mfa-required", "额外的安全验证"),
+                                 ("missing-session", "未返回有效登录会话")]:
+            response = await client.post("/utr/login", json={"email": member["email"], "password": password})
+            assert response.status_code == 409 and reason in response.json()["detail"]
+            assert all(value not in response.text for value in (password, "private-mfa-token", "untrusted upstream response"))
+            assert await db.get(UtrConnection, user_id) is None
+
+        response = await client.post("/utr/login", json={"email": member["email"], "password": "valid-session"})
+        assert response.json() == {"state": "complete", "bound": True, "player_id": "123"}
+        connection = await db.get(UtrConnection, user_id)
+        assert connection is not None and cookie_value.encode() not in connection.cookies
+        assert cookie_value not in response.text
 
 
 @pytest.mark.asyncio
