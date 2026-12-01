@@ -116,12 +116,10 @@ class RegistrationMixin:
             raise UTRAuthError("注册会话无效，请显式恢复该账号的会话")
         return response
 
-    def register_email(self, *, accept_terms: bool) -> dict:
+    def register_email(self) -> dict:
         """仅开户；需要验证码时，由调用方另行发码。"""
         from .client import APP, UTRAuthError, UTRError, UTRHTTPError, _json_object
 
-        if accept_terms is not True:
-            raise UTRRegistrationInputError("请先同意 UTR 服务条款和隐私政策。")
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", self._email) or len(self._email) > 50:
             raise UTRRegistrationInputError("请输入有效的邮箱地址（最多 50 个字符）。")
         # Match the website's JavaScript length check in UTF-16 code units.

@@ -9,11 +9,13 @@ export interface UtrAccount {
 }
 export interface UtrProgress {
   state?: string;
+  next_step?: string | null;
   outcome?: string;
   verified?: boolean;
   sent?: boolean;
   bound: boolean;
   player_id?: string;
+  resumed_existing?: boolean;
   code_remaining_seconds?: number;
   resend_in_seconds?: number;
   retry_after_seconds?: number | null;

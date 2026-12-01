@@ -25,12 +25,13 @@ function openVerificationPage() {
     computed: (get: () => unknown) => ({ get value() { return get(); } }),
     onLoad: vi.fn(), onShow: vi.fn(), onHide: vi.fn(), onUnload: vi.fn(),
     getCurrentInstance: () => null, useSession: vi.fn(),
+    utrRegistrationPasswordChecks,
     utrCommand: vi.fn(), utrRegistration: vi.fn(),
     utrOptions: vi.fn(), localizeUtrOptions: (options: unknown) => options,
     uni: { pageScrollTo: vi.fn() },
   });
   const script = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  vm.runInContext(script + '; step.value = "code"; globalThis.page = { code, codeSeconds, step, verify, sendCode, error };', context);
+  vm.runInContext(script + '; step.value = "code"; globalThis.page = { email, password, code, codeSeconds, step, verify, sendCode, error, submitAccount, needsPlayer };', context);
   return context;
 }
 
@@ -65,4 +66,36 @@ it("shows a verification failure when UTR rejects the code and the email is stil
   await page.verify();
   expect(page.step.value).toBe("code");
   expect(page.error.value).toBe("验证失败：验证码有误，请重新输入。");
+});
+
+it("resumes an existing account without an additional checkbox or requesting a fresh code", async () => {
+  const { page, utrCommand } = openVerificationPage();
+  page.step.value = "signup";
+  page.email.value = "example@example.com";
+  page.password.value = "Abcdefg1";
+  utrCommand.mockResolvedValue({ state: "email_verification_required", resumed_existing: true });
+  await page.submitAccount();
+  expect(utrCommand).toHaveBeenCalledOnce();
+  expect(utrCommand).toHaveBeenCalledWith("registration", {
+    email: "example@example.com", password: "Abcdefg1",
+  });
+  expect(page.step.value).toBe("code");
+});
+
+it("guides an already verified account to login, then opens player creation directly", async () => {
+  const { page, utrCommand } = openVerificationPage();
+  page.step.value = "signup";
+  page.email.value = "example@example.com";
+  page.password.value = "Abcdefg1";
+  utrCommand.mockResolvedValueOnce({ state: "existing_account" });
+  await page.submitAccount();
+  expect(page.step.value).toBe("login");
+  expect(page.error.value).toContain("已创建 UTR 账号");
+
+  page.password.value = "Abcdefg1";
+  utrCommand.mockResolvedValueOnce({ state: "onboarding", next_step: "create-player" });
+  await page.submitAccount();
+  expect(utrCommand.mock.calls.map(([path]: [string]) => path)).toEqual(["registration", "login"]);
+  expect(page.step.value).toBe("profile");
+  expect(page.needsPlayer.value).toBe(true);
 });

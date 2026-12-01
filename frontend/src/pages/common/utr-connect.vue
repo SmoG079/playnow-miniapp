@@ -9,7 +9,7 @@ type Step = "choose" | "login" | "signup" | "code" | "profile";
 const session = useSession();
 const instance = getCurrentInstance();
 const step = ref<Step>("choose"), busy = ref(false), error = ref("");
-const email = ref(""), password = ref(""), accepted = ref(false), code = ref("");
+const email = ref(""), password = ref(""), code = ref("");
 const passwordChecks = computed(() => utrRegistrationPasswordChecks(password.value));
 const pending = ref(false), bound = ref(false), enabled = ref(true);
 const options = ref<UtrOptions | null>(null), needsPlayer = ref(false);
@@ -128,13 +128,17 @@ async function sendCode() {
 }
 async function advance(result:UtrProgress, initial = false) {
   if (result.bound) { finish(); return; }
-  if (result.state === "email_verification_required") {
+  if (result.state === "existing_account") {
+    open("login");
+    error.value = "这个邮箱已创建 UTR 账号。请登录绑定，继续完成球员档案。";
+  } else if (result.state === "email_verification_required") {
     open("code");
     applyClock(result);
+    if (result.resumed_existing) codeNotice.value = "可直接输入之前收到的验证码。";
     if (initial && !resendSeconds.value && !codeSeconds.value) await sendCode();
   } else if (result.state === "onboarding" || result.state === "input_required") {
     open("profile");
-    needsPlayer.value = result.state === "input_required";
+    needsPlayer.value = result.state === "input_required" || result.next_step === "create-player";
     if (!options.value) await loadOptions();
   } else {
     error.value = statusText[result.state || ""] || "请在 UTR 官网完成当前步骤，再返回小程序登录。";
@@ -155,19 +159,15 @@ function submitAccount() {
     error.value = "请按密码框下的要求设置密码。";
     return;
   }
-  if (signup && !accepted.value) {
-    error.value = "请先同意 UTR 服务条款和隐私政策。";
-    return;
-  }
-  const body = { email:address, password:password.value, accept_terms:accepted.value };
+  const body = { email:address, password:password.value };
   password.value = "";
   return act(async () => {
     const result = await utrCommand(signup ? "registration" : "login", body).catch(cause => {
       const action = signup ? "注册" : "登录";
       throw new Error(`${action}失败：${cause?.message || "UTR 暂时无法处理，请稍后重试。"}`);
     });
-    pending.value = !result.bound;
-    await advance(result, true);
+    pending.value = !result.bound && result.state !== "existing_account";
+    await advance(result, signup && !result.resumed_existing);
   });
 }
 function verify() {
@@ -234,9 +234,6 @@ function selectOption(field:"frequency" | "matches_count", index:number) {
   const entries = field === "frequency" ? options.value?.frequencyTypes : options.value?.matchTypes;
   survey[field] = entries?.[index - 1]?.id || 0;
 }
-function copyTerms(type:"terms-of-service" | "privacy-policy") {
-  uni.setClipboardData({data:"https://www.utrsports.net/policies/" + type});
-}
 onLoad(() => {
   if (!session.requireLogin("/pages/common/utr-connect")) return;
   void act(async () => {
@@ -286,8 +283,6 @@ onUnload(stop);
             <text v-for="rule in passwordChecks" :key="rule.label" :class="{ 'password-rule-met': rule.met }">{{ rule.met ? '✓ ' : '○ ' }}{{ rule.label }}</text>
             <text class="password-rule-note">特殊符号可选</text>
           </view>
-          <view class="switch-row consent"><text>我同意 UTR 服务条款和隐私政策</text><wd-switch v-model="accepted" /></view>
-          <view class="terms"><wd-button size="small" variant="text" @click="copyTerms('terms-of-service')">复制服务条款链接</wd-button><wd-button size="small" variant="text" @click="copyTerms('privacy-policy')">复制隐私政策链接</wd-button></view>
         </template>
         <view v-if="error" class="utr-error account-error" role="alert">{{error}}</view>
         <wd-button block :loading="busy" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
@@ -361,7 +356,6 @@ onUnload(stop);
 @use "../../styles/creation-form.scss";
 .flow{display:flex;flex-direction:column;gap:10px}
 .flow .field-label{margin:0}
-.terms{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
 
 .registration-progress {
   display:grid;

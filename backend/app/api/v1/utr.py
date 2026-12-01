@@ -31,7 +31,7 @@ class PrivateInputRoute(APIRoute):
                         raise HTTPException(422, "请输入有效的注册邮箱地址。") from None
                     if "password" in fields:
                         raise HTTPException(422, "请输入符合要求的 UTR 注册密码。") from None
-                    raise HTTPException(422, "请检查注册邮箱、密码及条款确认。") from None
+                    raise HTTPException(422, "请检查注册邮箱和密码。") from None
                 raise HTTPException(422, "请检查填写的 UTR 信息") from None
 
         return private_handler
@@ -43,7 +43,6 @@ router = APIRouter(prefix="/utr", tags=["utr"], route_class=PrivateInputRoute)
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=100, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: SecretStr = Field(min_length=1, max_length=100)
-    accept_terms: bool = False
 
 
 class Code(BaseModel):
@@ -110,21 +109,23 @@ async def start(req, user, db, *, create):
     client = UTR(email=req.email, password=req.password.get_secret_value())
 
     def start_account(utr):
+        recovering_existing = False
         if create:
             try:
-                result = utr.register_email(accept_terms=req.accept_terms)
+                result = utr.register_email()
                 if result["state"] != "sign_in_required":
                     return result
             except UTRRegistrationInputError as exc:
                 raise HTTPException(422, str(exc)) from None
             except UTRHTTPError as exc:
                 if exc.status_code in (400, 409, 422):
-                    raise HTTPException(422, "UTR 未接受注册信息，请核对邮箱和密码。若该邮箱已有账号，请尝试登录绑定。") from None
-                if exc.status_code in (401, 403):
+                    recovering_existing = True
+                elif exc.status_code in (401, 403):
                     raise HTTPException(409, "UTR 未允许本次注册，请在 UTR 官网核对账号状态或完成安全验证。") from None
-                if exc.status_code == 429:
+                elif exc.status_code == 429:
                     raise
-                raise HTTPException(502, "UTR 暂未确认注册结果，请先检查邮箱或在官网核对账号状态。") from None
+                else:
+                    raise HTTPException(502, "UTR 暂未确认注册结果，请先检查邮箱或在官网核对账号状态。") from None
             except UTRAuthError:
                 raise HTTPException(409, "UTR 未建立有效的注册会话，请在官网核对账号状态。") from None
             except (UTRError, ValueError, KeyError, TypeError):
@@ -135,6 +136,8 @@ async def start(req, user, db, *, create):
             raise HTTPException(409, str(exc)) from None
         except UTRHTTPError as exc:
             if exc.status_code in (400, 401, 422):
+                if recovering_existing:
+                    raise HTTPException(422, "UTR 未接受注册，也未能恢复账号。请核对邮箱和密码，或到 UTR 官网检查账号状态。") from None
                 raise HTTPException(409, "UTR 未接受登录，请核对邮箱和密码，并确认账号已激活。") from None
             if exc.status_code == 403:
                 raise HTTPException(409, "UTR 拒绝本次登录，请登录 UTR 官网检查账号状态或完成安全验证。") from None
@@ -142,13 +145,22 @@ async def start(req, user, db, *, create):
                 raise HTTPException(502, "UTR 登录服务暂时不可用，请稍后重试。") from None
             raise
         if identity.get("player_id"):
+            if recovering_existing:
+                raise HTTPException(409, "该邮箱已有 UTR 账号，请选择「已有账号，登录绑定」。")
             return {**identity, "state": "complete"}
         try:
-            return utr.get_registration_status()
+            progress = utr.get_registration_status()
+            if recovering_existing:
+                if progress["state"] == "complete":
+                    raise HTTPException(409, "该邮箱已有 UTR 账号，请选择「已有账号，登录绑定」。")
+                progress["resumed_existing"] = True
+            return progress
         except (ValueError, KeyError, TypeError):
             raise HTTPException(502, "暂时无法确认 UTR 账号的邮箱验证进度，请稍后重试。") from None
 
     state = await accounts.upstream(client, start_account)
+    if state.get("resumed_existing") and state["state"] == "onboarding":
+        return {"state": "existing_account", "bound": False}
     if state["state"] == "complete" and state.get("player_id"):
         return await accounts.bind(db, user.id, state, client)
     pending = await db.get(UtrSignup, user.id, with_for_update=True)

@@ -191,10 +191,10 @@ async def test_email_signup_explains_password_errors_before_requesting_utr(db, e
     requests = []
 
     def reject_signup(_client, method, _origin, path, *, authenticated, payload):
-        assert (method, path, authenticated) == ("POST", "/api/v1/account/register", False)
-        requests.append(payload["password"])
+        assert method == "POST" and not authenticated
+        requests.append((path, payload["password"]))
         response = Response()
-        response.status_code = 422
+        response.status_code = 401 if path == "/api/v1/auth/login" else 422
         response._content = b'{"message":"private upstream detail"}'
         return response
 
@@ -209,7 +209,7 @@ async def test_email_signup_explains_password_errors_before_requesting_utr(db, e
     headers = {"Authorization": "Bearer " + create_access_token("2")}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
         path = "/utr/registration"
-        body = {"email": "signup@example.com", "accept_terms": True}
+        body = {"email": "signup@example.com"}
         bad_email = await client.post(path, json={**body, "email": "bad address", "password": "Abcdefg1"})
         assert bad_email.status_code == 422 and "注册邮箱" in bad_email.json()["detail"]
         for password in ("lowercase1", "UPPERCASE1", "NoNumbers", "Abcdef1", "Abcdefg1\n"):
@@ -223,8 +223,88 @@ async def test_email_signup_explains_password_errors_before_requesting_utr(db, e
             rejected = await client.post(path, json={**body, "password": password})
             assert rejected.status_code == 422 and "核对邮箱和密码" in rejected.json()["detail"]
             assert "private upstream detail" not in rejected.text
-        assert requests == ["Abcdefg1", "Abcdefg1!"]
+        assert requests == [(path, password) for password in ("Abcdefg1", "Abcdefg1!")
+                            for path in ("/api/v1/account/register", "/api/v1/auth/login")]
         assert await db.get(UtrSignup, "2") is None
+
+
+@pytest.mark.asyncio
+async def test_existing_email_registration_resumes_pending_utr_verification(db, enable_utr, monkeypatch):
+    async def no_rate_limit(*args):
+        pass
+
+    calls = []
+
+    def rejected_registration(_client):
+        calls.append("register")
+        response = Response()
+        response.status_code = 422
+        raise UTRHTTPError("POST", "/api/v1/account/register", response)
+
+    def sign_in(_client, *, force):
+        assert force
+        calls.append("login")
+        return {"member_id": 456, "player_id": None}
+
+    def pending_status(_client):
+        calls.append("status")
+        return {"state": "email_verification_required", "member_id": 456, "player_id": None}
+
+    monkeypatch.setattr(UTR, "register_email", rejected_registration)
+    monkeypatch.setattr(UTR, "login", sign_in)
+    monkeypatch.setattr(UTR, "get_registration_status", pending_status)
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    app = FastAPI()
+    app.include_router(utr.router)
+    app.dependency_overrides[get_db] = lambda: db
+    headers = {"Authorization": "Bearer " + create_access_token("2")}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        response = await client.post("/utr/registration", json={"email": "existing@example.com", "password": "Abcdefg1"})
+        assert response.status_code == 200
+        assert response.json()["state"] == "email_verification_required"
+        assert response.json()["resumed_existing"] is True
+        assert "member_id" not in response.json()
+    assert await db.get(UtrSignup, "2") is not None
+    assert await db.get(UtrConnection, "2") is None
+    assert calls == ["register", "login", "status"]
+
+
+@pytest.mark.asyncio
+async def test_utr_login_restarts_player_onboarding_without_local_signup(db, enable_utr, monkeypatch):
+    async def no_rate_limit(*args):
+        pass
+
+    def login(_client, *, force):
+        assert force
+        return {"member_id": 456, "player_id": None}
+
+    def account(client):
+        client._account = {"member_id": 456, "player_id": None}
+        return {"emailVerificationRequired": False, "emailConfirmed": True, "onboardingCompleted": False}
+
+    def upstream(_client, method, _origin, path, *, authenticated):
+        assert (method, path, authenticated) == ("GET", "/v2/onboarding", True)
+        response = Response()
+        response.status_code = 200
+        response._content = b'{"nextStep":{"name":"create-player"}}'
+        return response
+
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    monkeypatch.setattr(UTR, "login", login)
+    monkeypatch.setattr(UTR, "_registration_account", account)
+    monkeypatch.setattr(UTR, "_registration_request", upstream)
+    app = FastAPI()
+    app.include_router(utr.router)
+    app.dependency_overrides[get_db] = lambda: db
+    headers = {"Authorization": "Bearer " + create_access_token("2")}
+    assert await db.get(UtrSignup, "2") is None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        result = await client.post("/utr/login", json={"email": "existing@example.com", "password": "Abcdefg1"})
+        assert result.status_code == 200, result.text
+        assert result.json()["state"] == "onboarding"
+        assert result.json()["next_step"] == "create-player" and not result.json()["bound"]
+    assert await db.get(UtrSignup, "2") is not None
+    assert await db.get(UtrConnection, "2") is None
 
 
 @pytest.mark.asyncio
@@ -295,8 +375,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         def close(self):
             pass
 
-        def register_email(self, *, accept_terms):
-            assert accept_terms
+        def register_email(self):
             return {"state":"email_verification_required"}
 
         def export_cookies(self):
@@ -354,7 +433,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         assert invalid.status_code == 422
         assert "must-not-echo" not in invalid.text
         response = await client.post("/utr/registration", json={
-            "email":"tester@example.com", "password":"FakePassword42", "accept_terms":True,
+            "email":"tester@example.com", "password":"FakePassword42",
         })
         assert response.json()["state"] == "email_verification_required"
         row = await db.scalar(select(UtrSignup))
