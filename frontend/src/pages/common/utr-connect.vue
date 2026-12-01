@@ -3,13 +3,14 @@ import { computed, getCurrentInstance, reactive, ref } from "vue";
 import { onHide, onLoad, onShow, onUnload } from "@dcloudio/uni-app";
 import AppShell from "../../components/AppShell.vue";
 import { useSession } from "../../stores/session";
-import { formatUtrProfile, localizeUtrOptions, utrCommand, utrOptions, utrRegistration, utrStatus, type UtrOptions, type UtrProgress } from "../../services/utr";
+import { formatUtrProfile, localizeUtrOptions, utrCommand, utrOptions, utrRegistration, utrRegistrationPasswordChecks, utrStatus, type UtrOptions, type UtrProgress } from "../../services/utr";
 
 type Step = "choose" | "login" | "signup" | "code" | "profile";
 const session = useSession();
 const instance = getCurrentInstance();
 const step = ref<Step>("choose"), busy = ref(false), error = ref("");
 const email = ref(""), password = ref(""), accepted = ref(false), code = ref("");
+const passwordChecks = computed(() => utrRegistrationPasswordChecks(password.value));
 const pending = ref(false), bound = ref(false), enabled = ref(true);
 const options = ref<UtrOptions | null>(null), needsPlayer = ref(false);
 const playerAction = ref<"create" | "claim" | null>(null), playerId = ref(""), claimConfirmed = ref(false);
@@ -65,6 +66,7 @@ async function loadOptions() {
   options.value = localizeUtrOptions(await utrOptions());
 }
 const codeSeconds = ref(0), resendSeconds = ref(0);
+const codeNotice = ref("");
 let codeDeadline = 0, resendDeadline = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 const registrationSteps = [
@@ -79,9 +81,8 @@ const maxBirthday = computed(() => {
   return today.toISOString().slice(0, 10);
 });
 const statusText: Record<string,string> = {
-  invalid:"验证码有误，请重新输入。", expired:"验证码已过期，请重发。",
-  client_expired:"本次输入时间已结束，请重发验证码。", tooSoon:"请在倒计时结束后重发。",
-  alreadySent:"UTR 已发送过验证码，请查看邮箱或等待重发。",
+  invalid:"验证失败：验证码有误，请重新输入。", expired:"验证失败：验证码已过期，请重发。",
+  client_expired:"验证失败：请重新发送验证码。", tooSoon:"请在倒计时结束后重发。",
   dailyLimit:"UTR 已达到当日验证码发送上限。", locked:"验证暂时锁定，请稍后重试。",
   rate_limited:"UTR 操作过于频繁，请稍后重试。",
   outcome_unknown:"UTR 未确认这次操作。请先查看邮箱或核对注册进度。",
@@ -117,10 +118,13 @@ async function act(action:() => Promise<void>) {
   finally { busy.value = false; }
 }
 async function sendCode() {
+  codeNotice.value = "";
   const result = await utrCommand("registration/code");
   applyClock(result);
+  if (result.sent) code.value = "";
   if (result.verified) await advance(await utrRegistration());
-  else if (!result.sent) error.value = statusText[result.outcome || ""] || "UTR 尚未确认验证码已发送。";
+  else if (result.sent || result.outcome === "alreadySent") codeNotice.value = "请查收 UTR 邮件并输入六位验证码。";
+  else error.value = statusText[result.outcome || ""] || "UTR 尚未确认验证码已发送。";
 }
 async function advance(result:UtrProgress, initial = false) {
   if (result.bound) { finish(); return; }
@@ -138,33 +142,66 @@ async function advance(result:UtrProgress, initial = false) {
 }
 function submitAccount() {
   const signup = step.value === "signup";
-  if (!email.value.trim() || !password.value || signup && !accepted.value) {
-    error.value = "请填写邮箱和密码，注册时需同意 UTR 条款。";
+  const address = email.value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || address.length > (signup ? 50 : 100)) {
+    error.value = "请输入有效的 UTR 邮箱地址。";
     return;
   }
-  const body = { email:email.value.trim(), password:password.value, accept_terms:accepted.value };
+  if (!password.value) {
+    error.value = "请输入 UTR 密码。";
+    return;
+  }
+  if (signup && passwordChecks.value.some(rule => !rule.met)) {
+    error.value = "请按密码框下的要求设置密码。";
+    return;
+  }
+  if (signup && !accepted.value) {
+    error.value = "请先同意 UTR 服务条款和隐私政策。";
+    return;
+  }
+  const body = { email:address, password:password.value, accept_terms:accepted.value };
   password.value = "";
   return act(async () => {
     const result = await utrCommand(signup ? "registration" : "login", body).catch(cause => {
-      if (signup) throw cause;
-      throw new Error(`登录失败：${cause?.message || "UTR 暂时无法登录，请稍后重试。"}`);
+      const action = signup ? "注册" : "登录";
+      throw new Error(`${action}失败：${cause?.message || "UTR 暂时无法处理，请稍后重试。"}`);
     });
     pending.value = !result.bound;
     await advance(result, true);
   });
 }
 function verify() {
-  if (!/^[0-9]{6}$/.test(code.value) || !codeSeconds.value) {
-    error.value = "请在倒计时结束前输入六位验证码。";
-    return;
-  }
   const value = code.value;
-  code.value = "";
   return act(async () => {
-    const result = await utrCommand("registration/verify", {code:value});
-    applyClock(result);
-    if (result.verified) await advance(await utrRegistration());
-    else error.value = statusText[result.outcome || ""] || "UTR 尚未确认邮箱已验证。";
+    let result: UtrProgress | undefined;
+    let verifyError = "";
+    if (/^[0-9]{6}$/.test(value)) {
+      try { result = await utrCommand("registration/verify", { code:value }); }
+      catch (cause:any) { verifyError = cause?.message || "UTR 暂时无法验证，请稍后重试。"; }
+    }
+
+    const progress = await utrRegistration().catch(cause => {
+      if (!result && !verifyError) throw cause;
+      return undefined;
+    });
+    if (progress && (progress.bound || progress.state !== "email_verification_required")) {
+      code.value = "";
+      codeNotice.value = "";
+      await advance(progress);
+      return;
+    }
+
+    const clock = progress || result;
+    if (clock) applyClock(clock);
+    if (result?.verified) {
+      code.value = "";
+      codeNotice.value = "UTR 已接受验证码。请再次点击「验证并继续」获取下一步。";
+    } else if (result) {
+      codeNotice.value = "";
+      error.value = statusText[result.outcome || ""] || "UTR 尚未确认邮箱已验证。";
+    } else {
+      error.value = verifyError || "邮箱尚未验证，请输入邮件中的六位验证码。";
+    }
   });
 }
 function submitProfile() {
@@ -242,13 +279,17 @@ onUnload(stop);
         </template>
       </view>
       <view v-if="step==='login' || step==='signup'" class="creation-section flow">
-        <view class="field-label">UTR 邮箱</view><wd-input v-model="email" placeholder="请输入邮箱" :maxlength="100" />
+        <view class="field-label">UTR 邮箱</view><wd-input v-model="email" placeholder="请输入邮箱" :maxlength="step==='signup' ? 50 : 100" />
         <view class="field-label">UTR 密码</view><wd-input v-model="password" show-password placeholder="请输入密码" :maxlength="100" />
         <template v-if="step==='signup'">
+          <view class="password-rules" aria-label="密码要求">
+            <text v-for="rule in passwordChecks" :key="rule.label" :class="{ 'password-rule-met': rule.met }">{{ rule.met ? '✓ ' : '○ ' }}{{ rule.label }}</text>
+            <text class="password-rule-note">特殊符号可选</text>
+          </view>
           <view class="switch-row consent"><text>我同意 UTR 服务条款和隐私政策</text><wd-switch v-model="accepted" /></view>
           <view class="terms"><wd-button size="small" variant="text" @click="copyTerms('terms-of-service')">复制服务条款链接</wd-button><wd-button size="small" variant="text" @click="copyTerms('privacy-policy')">复制隐私政策链接</wd-button></view>
         </template>
-        <view v-if="step==='login' && error" class="utr-error login-error" role="alert">{{error}}</view>
+        <view v-if="error" class="utr-error account-error" role="alert">{{error}}</view>
         <wd-button block :loading="busy" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
         <wd-button block variant="text" @click="open('choose')">返回账号选项</wd-button>
       </view>
@@ -257,8 +298,8 @@ onUnload(stop);
         <text class="muted">{{email ? '请查看 ' + email + ' 的收件箱' : '请查看注册邮箱的收件箱'}}</text>
         <wd-input v-model="code" type="number" :maxlength="6" placeholder="六位验证码" />
         <wd-button size="small" variant="text" :disabled="resendSeconds>0" :loading="busy" @click="act(sendCode)">{{resendSeconds ? resendSeconds + ' 秒后重发' : '发送验证码'}}</wd-button>
-        <wd-button block :disabled="!codeSeconds" :loading="busy" @click="verify">验证并继续</wd-button>
-        <wd-button block variant="text" @click="act(async () => advance(await utrRegistration()))">核对注册进度</wd-button>
+        <text v-if="codeNotice" class="muted small">{{codeNotice}}</text>
+        <wd-button block :loading="busy" @click="verify">验证并继续</wd-button>
       </view>
       <template v-if="step==='profile'">
         <view class="creation-section">
@@ -312,7 +353,7 @@ onUnload(stop);
         <wd-button block :disabled="!options || formatting > 0 || locationPending" :loading="busy" @click="submitProfile">完成注册并绑定</wd-button>
         <wd-button block variant="text" @click="act(async () => advance(await utrRegistration()))">核对注册进度</wd-button>
       </template>
-      <view v-if="step!=='login' && error" class="utr-error" role="alert">{{error}}</view>
+      <view v-if="step!=='login' && step!=='signup' && error" class="utr-error" role="alert">{{error}}</view>
     </view>
   </AppShell>
 </template>
@@ -408,5 +449,8 @@ onUnload(stop);
 .choice{display:flex;min-height:44px}
 .name-hint{margin-top:6px}
 .utr-error{margin:12px 0;color:#a52b2b}
-.login-error{margin:0}
+.account-error{margin:0}
+.password-rules{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--playnow-muted);font-size:12px;line-height:18px}
+.password-rule-met{color:var(--playnow-brand)}
+.password-rule-note{flex-basis:100%}
 </style>

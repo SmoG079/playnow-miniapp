@@ -31,6 +31,14 @@ export const utrOptions = () => request<UtrOptions>("/utr/registration/options",
 export const utrCommand = (path: string, data?: object) =>
   request<UtrProgress>("/utr/" + path, { method: "POST", data, preservePage: true });
 
+export function utrRegistrationPasswordChecks(password: string) {
+  return [
+    { label: "8–100 个字符", met: password.length >= 8 && password.length <= 100 && !/[\r\n\u2028\u2029]/.test(password) },
+    { label: "至少一个大写字母", met: /[A-Z]/.test(password) },
+    { label: "至少一个小写字母", met: /[a-z]/.test(password) },
+    { label: "至少一个数字", met: /[0-9]/.test(password) },
+  ];
+}
 
 export function formatUtrProfile(values: { first_name?: string; last_name?: string; region?: string[] }) {
   return request<{ first_name?: string; last_name?: string; location?: string }>("/utr/registration/format", {

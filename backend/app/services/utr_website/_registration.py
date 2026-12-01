@@ -16,6 +16,10 @@ SEND_OUTCOMES = {"sent", "tooSoon", "alreadySent", "alreadyVerified", "dailyLimi
 VERIFY_OUTCOMES = {"verified", "alreadyVerified", "invalid", "expired", "locked", "dailyLimit"}
 
 
+class UTRRegistrationInputError(ValueError):
+    """A local email registration validation message safe to show to the user."""
+
+
 class RegistrationProfile(TypedDict):
     first_name: Annotated[str, "用户填写的名"]
     last_name: Annotated[str, "用户填写的姓"]
@@ -117,11 +121,14 @@ class RegistrationMixin:
         from .client import APP, UTRAuthError, UTRError, UTRHTTPError, _json_object
 
         if accept_terms is not True:
-            raise ValueError("必须由用户本人明确同意 UTR 条款")
+            raise UTRRegistrationInputError("请先同意 UTR 服务条款和隐私政策。")
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", self._email) or len(self._email) > 50:
-            raise ValueError("请提供有效的邮箱地址（最多 50 字符）")
-        if not isinstance(self._password, str) or not re.fullmatch(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{8,100}", self._password):
-            raise ValueError("密码须为 8–100 字符，且包含大写字母、小写字母和数字")
+            raise UTRRegistrationInputError("请输入有效的邮箱地址（最多 50 个字符）。")
+        # Match the website's JavaScript length check in UTF-16 code units.
+        password = self._password if isinstance(self._password, str) else ""
+        length = len(password.encode("utf-16-le", errors="surrogatepass")) // 2
+        if not 8 <= length <= 100 or not re.fullmatch(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[^\r\n\u2028\u2029]+", password):
+            raise UTRRegistrationInputError("密码须为 8–100 个字符，并至少包含一个大写字母、一个小写字母和一个数字。")
         if self._session.cookies or self._account is not None or self._registration_signup_attempted:
             raise UTRError("当前实例已有会话或已尝试开户；请先核对账号状态，不要重复注册")
         path = "/api/v1/account/register"
@@ -221,7 +228,9 @@ class RegistrationMixin:
         if outcome == "sent":
             self._registration_expires_at = now + REGISTRATION_TTL_SECONDS
             self._registration_resend_at = now + max(REGISTRATION_TTL_SECONDS, delay or 0)
-        elif delay is not None and outcome in {"tooSoon", "alreadySent", "dailyLimit", "rate_limited"}:
+        elif outcome in {"tooSoon", "alreadySent"}:
+            self._registration_resend_at = now + (delay if delay is not None else REGISTRATION_TTL_SECONDS)
+        elif delay is not None and outcome in {"dailyLimit", "rate_limited"}:
             self._registration_resend_at = now + delay
         return self._code_reply(outcome, sent=outcome == "sent", delay=delay, response=response)
 
@@ -269,8 +278,8 @@ class RegistrationMixin:
     def verify_registration_code(self, code: str) -> dict:
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
             raise ValueError("验证码须为六位数字字符串")
-        if self.registration_code_status()["code_remaining_seconds"] == 0:
-            return self._code_reply("client_expired")
+        # A code may have been issued by UTR before PlayNow started its timer.
+        # UTR decides whether the submitted code is expired.
         if self._account is None:
             account = self._registration_account()
             if not account["emailVerificationRequired"]:

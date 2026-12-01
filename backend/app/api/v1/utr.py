@@ -13,7 +13,8 @@ from app.core.rate_limit import check_rate_limit
 from app.models.models import User, UtrConnection, UtrSignup
 from app.services import utr_accounts as accounts
 from app.services.utr_profile import normalize_name, normalize_region
-from app.services.utr_website.client import UTR, UTRHTTPError, UTRLoginError
+from app.services.utr_website._registration import UTRRegistrationInputError
+from app.services.utr_website.client import UTR, UTRAuthError, UTRError, UTRHTTPError, UTRLoginError
 
 
 class PrivateInputRoute(APIRoute):
@@ -23,7 +24,14 @@ class PrivateInputRoute(APIRoute):
         async def private_handler(request):
             try:
                 return await handler(request)
-            except RequestValidationError:
+            except RequestValidationError as exc:
+                if self.name == "register":
+                    fields = {error["loc"][-1] for error in exc.errors() if error["loc"]}
+                    if "email" in fields:
+                        raise HTTPException(422, "请输入有效的注册邮箱地址。") from None
+                    if "password" in fields:
+                        raise HTTPException(422, "请输入符合要求的 UTR 注册密码。") from None
+                    raise HTTPException(422, "请检查注册邮箱、密码及条款确认。") from None
                 raise HTTPException(422, "请检查填写的 UTR 信息") from None
 
         return private_handler
@@ -103,9 +111,24 @@ async def start(req, user, db, *, create):
 
     def start_account(utr):
         if create:
-            result = utr.register_email(accept_terms=req.accept_terms)
-            if result["state"] != "sign_in_required":
-                return result
+            try:
+                result = utr.register_email(accept_terms=req.accept_terms)
+                if result["state"] != "sign_in_required":
+                    return result
+            except UTRRegistrationInputError as exc:
+                raise HTTPException(422, str(exc)) from None
+            except UTRHTTPError as exc:
+                if exc.status_code in (400, 409, 422):
+                    raise HTTPException(422, "UTR 未接受注册信息，请核对邮箱和密码。若该邮箱已有账号，请尝试登录绑定。") from None
+                if exc.status_code in (401, 403):
+                    raise HTTPException(409, "UTR 未允许本次注册，请在 UTR 官网核对账号状态或完成安全验证。") from None
+                if exc.status_code == 429:
+                    raise
+                raise HTTPException(502, "UTR 暂未确认注册结果，请先检查邮箱或在官网核对账号状态。") from None
+            except UTRAuthError:
+                raise HTTPException(409, "UTR 未建立有效的注册会话，请在官网核对账号状态。") from None
+            except (UTRError, ValueError, KeyError, TypeError):
+                raise HTTPException(502, "UTR 暂未确认注册结果，请先检查邮箱或在官网核对账号状态。") from None
         try:
             identity = utr.login(force=True)
         except UTRLoginError as exc:
@@ -118,9 +141,12 @@ async def start(req, user, db, *, create):
             if exc.status_code >= 500:
                 raise HTTPException(502, "UTR 登录服务暂时不可用，请稍后重试。") from None
             raise
-        return utr.get_registration_status() if not identity.get("player_id") else {
-            **identity, "state": "complete",
-        }
+        if identity.get("player_id"):
+            return {**identity, "state": "complete"}
+        try:
+            return utr.get_registration_status()
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(502, "暂时无法确认 UTR 账号的邮箱验证进度，请稍后重试。") from None
 
     state = await accounts.upstream(client, start_account)
     if state["state"] == "complete" and state.get("player_id"):

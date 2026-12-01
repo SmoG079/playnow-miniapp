@@ -187,6 +187,97 @@ async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, 
 
 
 @pytest.mark.asyncio
+async def test_email_signup_explains_password_errors_before_requesting_utr(db, enable_utr, monkeypatch):
+    requests = []
+
+    def reject_signup(_client, method, _origin, path, *, authenticated, payload):
+        assert (method, path, authenticated) == ("POST", "/api/v1/account/register", False)
+        requests.append(payload["password"])
+        response = Response()
+        response.status_code = 422
+        response._content = b'{"message":"private upstream detail"}'
+        return response
+
+    async def no_rate_limit(*args):
+        pass
+
+    monkeypatch.setattr(UTR, "_request", reject_signup)
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    app = FastAPI()
+    app.include_router(utr.router)
+    app.dependency_overrides[get_db] = lambda: db
+    headers = {"Authorization": "Bearer " + create_access_token("2")}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        path = "/utr/registration"
+        body = {"email": "signup@example.com", "accept_terms": True}
+        bad_email = await client.post(path, json={**body, "email": "bad address", "password": "Abcdefg1"})
+        assert bad_email.status_code == 422 and "注册邮箱" in bad_email.json()["detail"]
+        for password in ("lowercase1", "UPPERCASE1", "NoNumbers", "Abcdef1", "Abcdefg1\n"):
+            rejected = await client.post(path, json={**body, "password": password})
+            assert rejected.status_code == 422
+            assert "大写字母" in rejected.json()["detail"] and "问卷" not in rejected.text
+            assert password not in rejected.text
+        assert requests == []
+
+        for password in ("Abcdefg1", "Abcdefg1!"):
+            rejected = await client.post(path, json={**body, "password": password})
+            assert rejected.status_code == 422 and "核对邮箱和密码" in rejected.json()["detail"]
+            assert "private upstream detail" not in rejected.text
+        assert requests == ["Abcdefg1", "Abcdefg1!"]
+        assert await db.get(UtrSignup, "2") is None
+
+
+@pytest.mark.asyncio
+async def test_utr_code_already_sent_does_not_require_a_local_validation_timer(db, enable_utr, monkeypatch):
+    upstream_calls = []
+
+    def registration_account(client):
+        client._account = {"member_id": 456, "player_id": None}
+        return {"emailVerificationRequired": True, "emailConfirmed": False}
+
+    def code_request(_client, method, _origin, path, *, authenticated, payload):
+        assert method == "POST" and not authenticated
+        upstream_calls.append((path.rsplit("/", 1)[-1], payload))
+        if path.endswith("/send"):
+            outcome = "alreadySent"
+        else:
+            outcome = "expired" if payload["code"] == "012300" else "verified"
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps({"outcome": outcome}).encode()
+        return response
+
+    async def no_rate_limit(*args):
+        pass
+
+    monkeypatch.setattr(UTR, "_registration_account", registration_account)
+    monkeypatch.setattr(UTR, "_request", code_request)
+    monkeypatch.setattr(utr, "check_rate_limit", no_rate_limit)
+    signup = UtrSignup(user_id="2", expires_at=utr_accounts.now() + timedelta(hours=1))
+    with UTR(email="fixture@example.com") as utr_client:
+        utr_accounts.save_signup(signup, utr_client, "fixture@example.com")
+    db.add(signup)
+    await db.commit()
+
+    app = FastAPI()
+    app.include_router(utr.router)
+    app.dependency_overrides[get_db] = lambda: db
+    headers = {"Authorization": "Bearer " + create_access_token("2")}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        sent = (await client.post("/utr/registration/code")).json()
+        assert sent["outcome"] == "alreadySent" and sent["code_remaining_seconds"] == 0
+        assert 0 < sent["resend_in_seconds"] <= 60
+        blocked = (await client.post("/utr/registration/code")).json()
+        assert blocked["outcome"] == "tooSoon"
+        expired = (await client.post("/utr/registration/verify", json={"code": "012300"})).json()
+        assert expired["outcome"] == "expired" and not expired["verified"]
+        checked = (await client.post("/utr/registration/verify", json={"code": "012345"})).json()
+        assert checked["verified"]
+        assert upstream_calls == [("send", {"trigger": "initial"}),
+                                  ("verify", {"code": "012300"}), ("verify", {"code": "012345"})]
+
+
+@pytest.mark.asyncio
 async def test_registration_cooldown_survives_request_boundaries(db, enable_utr, monkeypatch):
     calls = []
 
