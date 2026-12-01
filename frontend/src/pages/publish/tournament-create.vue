@@ -24,7 +24,7 @@ import {
   getTournament,
   saveTournament,
 } from "../../services/tournaments";
-import { tournamentFieldIssues, type TournamentFieldIssue } from "../../domain/tournament-form";
+import { drawCutoffChoices, tournamentFieldIssues, type TournamentFieldIssue } from "../../domain/tournament-form";
 import { buildSchedulePreview } from "../../services/tournament-preview";
 import { saveTournamentDraft, readTournamentDraft, clearTournamentDraft } from "../../services/tournament-draft";
 import { activitySchedule, freshActivitySchedule } from "../../utils/date";
@@ -516,15 +516,18 @@ async function save() {
               ><view>开启候补<FieldHelp title="候补" content="随机搭档和单打比赛名额满后可以候补，递补后按要求完成付款。固定搭档请选择可用队伍空位。" /></view
               ><wd-switch v-model="cfg.waitlist_enabled" /></view
             ><view class="switch-row"
-              ><view>需要签到<FieldHelp title="比赛签到" content="开启后，选手须在开赛前 30 分钟开放签到后完成签到，组织者才能抽签。关闭时，正式名额满员即可直接抽签。" /></view>
+              ><view>需要签到<FieldHelp title="比赛签到" content="开启后，选手须在开赛前 30 分钟开放签到后完成签到，组织者才能抽签。关闭时，正式名额满员且到达抽签开放时间后可直接抽签。" /></view>
               <wd-switch v-model="cfg.checkin_required" /></view
             ><view class="switch-row"
               ><view>参与者不分组展示</view
               ><wd-switch v-model="cfg.ungrouped_display"
             /></view>
-            <view class="field-label" id="required-registration_hours">报名截止（开赛前小时） *</view><wd-input v-model="form.registration_hours" type="digit" /><view
-              class="field-label"
-               id="required-cancellation_hours">取消截止（开赛前小时） *</view><wd-input v-model="form.cancellation_hours" type="digit" /> </view
+            <view class="field-label" id="required-registration_hours">报名截止（开赛前小时） *</view><wd-input v-model="form.registration_hours" type="digit" />
+            <view id="required-cancellation_hours">
+              <ChoiceSelect :model-value="form.cancellation_hours" title="抽签与退款截止" :options="drawCutoffChoices(form.cancellation_hours)" @update:model-value="form.cancellation_hours = String($event)" />
+              <view class="muted small">到达抽签开放时间后，参赛者无法自助取消或退款。</view>
+            </view>
+          </view>
         ></wd-collapse-item>
         <wd-collapse-item name="rules" title="赛制高级设置"
           ><view id="rules">

@@ -1,4 +1,18 @@
 import { validateConfig, type TournamentConfig } from "../services/tournaments";
+const drawCutoffPresets = [
+  {value:"1",label:"开赛前 1 小时"},
+  {value:"24",label:"开赛前 1 天"},
+  {value:"72",label:"开赛前 3 天"},
+  {value:"168",label:"开赛前 7 天"},
+];
+
+export function drawCutoffChoices(current: string) {
+  if (!current || drawCutoffPresets.some(option => option.value === current)) return drawCutoffPresets;
+  const hours = Number(current);
+  if (!Number.isFinite(hours) || hours < 0) return drawCutoffPresets;
+  return [...drawCutoffPresets, {value:current,label:`沿用开赛前 ${hours} 小时`}];
+}
+
 export interface TournamentFieldIssue { field:string; panel:string; message:string }
 const blank = (v:unknown) => v == null || String(v).trim() === "";
 export function tournamentFieldIssues(form:any, config:TournamentConfig, linked:any, previewOnly=false, originalLocation?: { city: string; address: string }): TournamentFieldIssue[] {
@@ -24,7 +38,7 @@ export function tournamentFieldIssues(form:any, config:TournamentConfig, linked:
     ["group_count",config.group_count,"分组数量","settings",1,16,true],
     ["match_minutes",config.match_minutes,"每场预计分钟","settings",5,300,true],
   ];
-  if (!previewOnly) requirements.push(["entry_fee",form.entry_fee,"报名费","settings",0,99999999,false],["registration_hours",form.registration_hours,"报名截止时长","advanced",0,Infinity,false],["cancellation_hours",form.cancellation_hours,"取消截止时长","advanced",0,Infinity,false]);
+  if (!previewOnly) requirements.push(["entry_fee",form.entry_fee,"报名费","settings",0,99999999,false],["registration_hours",form.registration_hours,"报名截止时长","advanced",0,Infinity,false],["cancellation_hours",form.cancellation_hours,"抽签与退款截止时长","advanced",0,Infinity,false]);
   if (config.format==="groups_knockout") requirements.push(["qualifiers_per_group",config.qualifiers_per_group,"每组晋级队数","rules",1,8,true]);
   if (!blank(config.max_parallel)) requirements.push(["max_parallel",config.max_parallel,"每轮最多同时场次","rules",1,16,true]);
   for(const [field,value,label,panel,min,max,integer] of requirements) {

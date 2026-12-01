@@ -1,5 +1,5 @@
 import { describe,it,expect } from "vitest";
-import { tournamentFieldIssues } from "../src/domain/tournament-form";
+import { drawCutoffChoices, tournamentFieldIssues } from "../src/domain/tournament-form";
 import { defaultConfig } from "../src/services/tournaments";
 const valid=()=>({title:"个人比赛",auto_title:false,start_date:"2026-11-01",start:"09:00",end_date:"2026-11-01",end:"17:00",city:"南京市",address:"地图地点",latitude:0,longitude:0,max_participants:16,entry_fee:"0",courts:"1号场地",registration_hours:"0",cancellation_hours:"1"});
 describe("actionable tournament form validation",()=>{
@@ -45,4 +45,9 @@ it.each(['doubles','mixed'] as const)('requires an explicit organizer pairing po
  expect(tournamentFieldIssues(valid(),config,null).some(i=>i.field==='pairing')).toBe(true);
  expect(tournamentFieldIssues(valid(),{...config,pairing:'fixed'},null)).toEqual([]);
  expect(tournamentFieldIssues(valid(),{...config,pairing:'random'},null)).toEqual([]);
+});
+
+it("offers four shared draw/refund cutoffs and preserves a historical custom interval", () => {
+  expect(drawCutoffChoices("1").map(option => option.value)).toEqual(["1", "24", "72", "168"]);
+  expect(drawCutoffChoices("3")).toContainEqual({value:"3",label:"沿用开赛前 3 小时"});
 });
