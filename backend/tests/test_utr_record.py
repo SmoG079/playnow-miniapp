@@ -97,3 +97,29 @@ def test_invalid_source_payloads_cannot_silently_replace_values():
     with pytest.raises(ValueError): parse_utr_snapshot({'rating':'3.59'})
     empty = parse_utr_snapshot(dict.fromkeys(payload,''))
     assert empty.rating is None and empty.wins is None and empty.age_group is None
+
+
+def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
+    from app.services.utr_website.client import UTR
+
+    upstream = {
+        "/v1/player/{player_id}/profile": {
+            "myUtrSingles": 3.17,
+            "resultCountsSingles": [{"key": 2026, "value": 5}],
+            "resultCountsDoubles": [{"key": 2025, "value": 2}],
+        },
+        "/v4/player/{player_id}/results?year=2026&sportTypeId=1&type=s": {"wins": 1, "losses": 4},
+        "/v4/player/{player_id}/results?year=2025&sportTypeId=1&type=d": {"wins": 2, "losses": 0},
+        "/stats/volumetric/v1/Player/{player_id}/overview": {"data": {"sports": [{
+            "sportKey": "tennis", "matches": {"played": 3, "won": 0, "lost": 3},
+            "rank": {"value": 100, "label": "World Activity Rank: Ages 22-29"},
+        }]}},
+    }
+    with UTR() as client:
+        client._account = {"player_id": 1, "member_id": 2}
+        monkeypatch.setattr(client, "_read_player", upstream.__getitem__)
+        assert client.get_profile() == {
+            "player_id": 1, "member_id": 2, "rating": 3.17,
+            "played": 7, "won": 3, "lost": 4,
+            "activity_rank": 100, "activity_rank_label": "World Activity Rank: Ages 22-29",
+        }

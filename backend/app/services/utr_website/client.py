@@ -276,36 +276,49 @@ class UTR(RegistrationMixin):
         self._check("GET", path, response)
         return _json_object(response, "球员查询")
 
-    def get_rating(self) -> float | int | None:
-        """返回 UTR 网球单打积分；网站返回 null 时保留 None。"""
-        body = self._read_player("/v1/player/{player_id}/profile")
-        if "myUtrSingles" not in body:
+    def get_profile(self) -> dict:
+        profile = self._read_player("/v1/player/{player_id}/profile")
+        if "myUtrSingles" not in profile:
             raise UTRError("UTR 球员档案缺少 myUtrSingles")
-        rating = body["myUtrSingles"]
+        rating = profile["myUtrSingles"]
         if rating is not None and (type(rating) not in (float, int) or not math.isfinite(rating)):
             raise UTRError("UTR 球员档案的 myUtrSingles 不是有效数值")
-        return rating
 
-    def get_overall(self) -> dict:
-        """返回 UTR 活跃度概览中的网球场次和世界活跃度排名。"""
+        # The activity overview covers a different set of matches than the player profile.
+        played = won = lost = 0
+        for field, match_type in (("resultCountsSingles", "s"), ("resultCountsDoubles", "d")):
+            counts = profile.get(field)
+            if not isinstance(counts, list):
+                raise UTRError("UTR 球员档案缺少按年统计的赛果场次")
+            years = set()
+            for entry in counts:
+                if not isinstance(entry, dict):
+                    raise UTRError("UTR 球员档案的年度场次格式无效")
+                year, count = entry.get("key"), entry.get("value")
+                if type(year) is not int or not 1900 <= year <= 9999 or year in years or type(count) is not int or count < 0:
+                    raise UTRError("UTR 球员档案的年度场次格式无效")
+                years.add(year)
+                if count == 0:
+                    continue
+                results = self._read_player(
+                    f"/v4/player/{{player_id}}/results?year={year}&sportTypeId=1&type={match_type}"
+                )
+                wins, losses = results.get("wins"), results.get("losses")
+                if any(type(value) is not int or value < 0 for value in (wins, losses)):
+                    raise UTRError("UTR 赛果缺少有效的年度胜负统计")
+                played += count
+                won += wins
+                lost += losses
+
         body = self._read_player("/stats/volumetric/v1/Player/{player_id}/overview")
         try:
             (sport,) = [s for s in body["data"]["sports"] if s["sportKey"] == "tennis"]
-            matches, rank = sport["matches"], sport["rank"]
-            return {
-                "played": matches["played"],
-                "won": matches["won"],
-                "lost": matches["lost"],
-                "activity_rank": None if rank is None else rank["value"],
-                "activity_rank_label": None if rank is None else rank["label"],
-            }
+            rank = sport["rank"]
+            rank_value, rank_label = (None, None) if rank is None else (rank["value"], rank["label"])
         except (KeyError, TypeError, ValueError):
-            raise UTRError("UTR 活跃度概览未返回唯一且完整的网球统计") from None
-
-    def get_profile(self) -> dict:
-        rating = self.get_rating()
-        overall = self.get_overall()
-        return {**self._account, "rating": rating, **overall}
+            raise UTRError("UTR 活跃度概览未返回有效的网球排名") from None
+        return {**self._account, "rating": rating, "played": played, "won": won, "lost": lost,
+                "activity_rank": rank_value, "activity_rank_label": rank_label}
 
     def _require_cookie_session(self) -> dict:
         state = self.session_status()["state"]
