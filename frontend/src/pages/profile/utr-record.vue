@@ -12,7 +12,8 @@ const session = useSession();
 const record = ref<UtrRecord | null>(null);
 const loading = ref(true), denied = ref(false), error = ref("");
 const account = ref<UtrAccount | null>(null), refreshing = ref(false);
-const utrAction = computed(() => account.value?.session_ready ? "刷新 UTR 数据" : "重新登录 UTR");
+const utrAction = computed(() => !account.value?.bound ? "绑定 UTR 账号" :
+  account.value.session_ready ? "刷新 UTR 数据" : "重新登录 UTR");
 let visible = false;
 let syncAfterBindingFor: string | undefined;
 
@@ -57,25 +58,31 @@ async function refreshUtr() {
   }
 }
 const stats = computed(() => record.value);
-const unsynced = computed(() => stats.value && [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null));
+const profile = computed(() => record.value ?? session.user);
+const unsynced = computed(() => !stats.value || [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null));
 const legacyRank = computed(() => !record.value?.utr_synced_at && record.value?.world_rank != null);
 let version = 0;
 function stop() { visible = false; version++; record.value = null; }
 async function load() {
   const current = ++version;
-  record.value = null; loading.value = true; denied.value = false; error.value = "";
-  account.value = null;
-  if (!session.requireLogin("/pages/profile/utr-record")) { loading.value = false; return; }
+  const isCurrent = (userId: string) => current === version && session.loggedIn && session.user?.id === userId;
   try {
+    record.value = null;
+    loading.value = true;
+    denied.value = false;
+    error.value = "";
+    account.value = null;
+    if (!session.requireLogin("/pages/profile/utr-record")) return;
     const user = await session.fetchUser();
     if (current !== version) return;
     if (!user) { error.value = "无法确认登录信息，请重新加载"; return; }
     if (!canAccessUtrRecord(user.role)) { denied.value = true; return; }
-    const [result, state] = await Promise.all([getMyUtrRecord(), utrStatus()]);
-    if (current === version && session.loggedIn && session.user?.id === user.id && canAccessUtrRecord(session.user.role)) {
-      account.value = state;
-      record.value = result;
-    }
+    const state = await utrStatus();
+    if (!isCurrent(user.id)) return;
+    account.value = state;
+    if (!state.bound) return;
+    const result = await getMyUtrRecord();
+    if (isCurrent(user.id) && canAccessUtrRecord(session.user?.role)) record.value = result;
   } catch (cause: any) {
     if (current !== version) return;
     if (cause.statusCode === 403) denied.value = true;
@@ -95,25 +102,17 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
     <view v-if="loading" class="utr-feedback"><wd-loading color="var(--playnow-brand)" /><text>正在加载战绩…</text></view>
     <view v-else-if="denied" class="utr-feedback"><wd-icon name="lock" size="38px" color="#71838e" /><text>仅系统管理员可查看</text></view>
     <view v-else-if="error" class="utr-feedback"><text>{{ error }}</text><wd-button size="small" @click="load">重新加载</wd-button></view>
-    <view v-else-if="account && !account.bound" class="utr-body">
-      <view class="utr-binding-card">
-        <text class="utr-section-title">尚未绑定 UTR 账号</text>
-        <text v-if="account.enabled" class="utr-section-caption">绑定后可查看本人的 UTR Rating、比赛战绩和 World Activity Rank。</text>
-        <text v-else class="utr-section-caption">UTR 账号绑定暂未开放。</text>
-        <wd-button v-if="account.enabled" @click="openUtrBinding">绑定 UTR 账号</wd-button>
-      </view>
-    </view>
-    <template v-else-if="record">
+    <template v-else-if="account">
       <view class="utr-hero">
-        <view class="utr-player"><view class="utr-avatar"><Photo v-if="record.avatar_url" :src="record.avatar_url" width="40px" height="40px" round /><text v-else>{{ (record.nickname || '球友').slice(0, 1) }}</text></view><view><text class="utr-player-name">{{ record.nickname || '网球爱好者' }}</text><text class="utr-player-sport">网球球员</text></view></view>
+        <view class="utr-player"><view class="utr-avatar"><Photo v-if="profile?.avatar_url" :src="profile.avatar_url" width="40px" height="40px" round /><text v-else>{{ (profile?.nickname || '球友').slice(0, 1) }}</text></view><view><text class="utr-player-name">{{ profile?.nickname || '网球爱好者' }}</text><text class="utr-player-sport">网球球员</text></view></view>
         <view class="utr-rating-heading"><view class="utr-brand">UTR <text class="utr-brand-caption">Rating</text></view></view>
-        <view class="utr-rating-row"><view class="utr-primary-rating"><text class="utr-rating-number">{{ utrValue(stats?.rating, 2) }}</text></view><view class="utr-ntrp"><text class="utr-ntrp-label">NTRP 等级</text><text class="utr-ntrp-value">{{ utrValue(record.ntrp_level, 1) }}</text></view></view>
+        <view class="utr-rating-row"><view class="utr-primary-rating"><text class="utr-rating-number">{{ utrValue(stats?.rating, 2) }}</text></view><view class="utr-ntrp"><text class="utr-ntrp-label">NTRP 等级</text><text class="utr-ntrp-value">{{ utrValue(profile?.ntrp_level, 1) }}</text></view></view>
         <view class="utr-hero-footer"><text class="utr-source-brand">UTR 数据</text><text>我的球员档案</text></view>
       </view>
       <view class="utr-body">
         <view v-if="account?.enabled" class="utr-heading utr-refresh">
-          <text class="utr-section-caption">{{ record.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
-          <wd-button size="small" variant="plain" :loading="refreshing" @click="refreshUtr">{{ utrAction }}</wd-button>
+          <text class="utr-section-caption">{{ !account.bound ? '绑定后可同步本人 UTR 战绩' : record?.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
+          <wd-button size="small" variant="plain" :loading="refreshing" @click="account.bound ? refreshUtr() : openUtrBinding()">{{ utrAction }}</wd-button>
         </view>
         <text v-if="unsynced" class="utr-unsynced">暂无已同步的 UTR 战绩</text>
         <view class="utr-heading"><text class="utr-section-title">比赛数据</text><text class="utr-section-caption">累计战绩</text></view>
@@ -137,5 +136,4 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
 .utr-ranking-heading{margin-top:24px;}.utr-ranking-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 18px;border:1px solid var(--playnow-card-border);border-radius:var(--playnow-card-radius);background:#fff;}.utr-rank-symbol{display:flex;flex-direction:column;align-items:flex-start;gap:7px;flex:none;}.utr-rank-en{font-size:12px;line-height:14px;letter-spacing:0;color:var(--playnow-muted);}.utr-rank-copy{min-width:0;text-align:right;}.utr-rank-number{font-size:35px;font-weight:600;line-height:44px;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}.utr-hash{font-size:20px;color:var(--playnow-brand);margin-right:3px;}.utr-rank-caption{display:block;font-size:12px;line-height:16px;color:var(--playnow-muted);margin-top:5px;}.utr-note{padding:13px 3px 0;color:var(--playnow-muted);}.utr-note-heading{display:flex;align-items:center;gap:5px;font-size:12px;line-height:18px;}.utr-note-copy{display:block;margin-top:5px;font-size:12px;line-height:1.85;overflow-wrap:anywhere;}.utr-page-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--playnow-card-border);margin-top:22px;padding-top:13px;color:var(--playnow-muted);font-size:12px;line-height:18px;}.utr-footer-brand{font-weight:600;letter-spacing:0;color:var(--playnow-text);}.utr-feedback{display:flex;flex-direction:column;align-items:center;gap:16px;padding:80px 20px;color:var(--playnow-muted);font-size:14px;line-height:24px;background:var(--playnow-bg);}
 @media(max-width:350px){.utr-hero{padding:12px 16px 16px;}.utr-rating-row{gap:8px;}.utr-rating-number{font-size:56px;}.utr-ntrp{width:90px;padding-left:14px;}.utr-ntrp-value{font-size:36px;}.utr-ranking-card{padding:17px 13px;gap:7px;}.utr-rank-number{font-size:29px;}.utr-body{padding:20px 13px 24px;}.utr-result{padding:0 12px;}.utr-result-value{font-size:25px;}}
 .utr-refresh{align-items:center;flex-wrap:wrap}.utr-refresh .utr-section-caption{flex:1;min-width:120px}
-.utr-binding-card{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:20px;border:1px solid var(--playnow-card-border);border-radius:var(--playnow-card-radius);background:var(--playnow-surface);}
 </style>
