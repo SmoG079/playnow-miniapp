@@ -152,6 +152,15 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
   </view></AppShell>
 </template>
 <style scoped>
+.relation-tabs button,
+.kind-options .filter-pill,
+.phase-options .filter-pill,
+.empty-type-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
 .empty-type-action{margin:16px auto 0;background:transparent;min-height:44px;font-size:14px;color:var(--playnow-brand)}
 .kind-options{display:flex;gap:8px;margin-bottom:10px}
 .kind-options button{flex:1;margin:0;min-height:44px;padding:10px;font-size:14px;line-height:22px}

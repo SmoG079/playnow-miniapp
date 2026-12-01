@@ -12,10 +12,12 @@ from app.api.v1 import tournaments, utr
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models.models import Tournament, TournamentRegistration, User, UtrConnection, UtrScoreJob, UtrSignup
+from app.models.models import Notification, Tournament, TournamentRegistration, User, UtrConnection, UtrScoreJob, UtrSignup
 from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
+from app.services.utr_website.client import UTRHTTPError
+from requests import Response
 from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
@@ -30,6 +32,7 @@ def enable_utr(monkeypatch):
 @pytest.mark.asyncio
 async def test_certified_doubles_require_consent_and_confirm_each_player_once(db, enable_utr, monkeypatch):
     tid, organizer = await event(db, 4, TournamentConfig(discipline="doubles", pairing="random"))
+    monkeypatch.setattr(get_settings(), "UTR_ALERT_USER_PUBLIC_ID", organizer.public_id)
     tournament = await db.get(Tournament, tid)
     tournament.utr_certified = True
     user = await db.get(User, "2")
@@ -68,6 +71,10 @@ async def test_certified_doubles_require_consent_and_confirm_each_player_once(db
                 "result_id":900, "statuses":dict.fromkeys(("winner1", "winner2", "loser1", "loser2")),
                 "is_rejected":False, "finalized":False,
             }
+        if previous == "confirming" and slot == "winner1":
+            denied = Response()
+            denied.status_code = 403
+            raise UTRHTTPError("POST", "/test", denied)
         statuses = {**saved["statuses"], slot:"accepted"}
         return {**saved, "statuses":statuses, "finalized":all(statuses.values())}
 
@@ -78,18 +85,55 @@ async def test_certified_doubles_require_consent_and_confirm_each_player_once(db
     assert not await utr_scores.process_next(db)
     with pytest.raises(HTTPException, match="已开始"):
         await tournaments.reset_result(tid, match["id"], req.model_copy(update={"reason":"改分"}), organizer, db)
-    job.updated_at = utr_accounts.now() - timedelta(minutes=6)
+    assert (await tournaments.retry_utr_result(tid, match["id"], organizer, db))["utr_sync"] == "report_unknown"
     await db.commit()
-    for _ in range(5):
+    assert await utr_scores.process_next(db)  # Read-only reconciliation of the missing report receipt.
+    assert await utr_scores.process_next(db)  # The first confirmation is explicitly rejected.
+    assert job.status == "confirm_refused"
+    assert not await utr_scores.process_next(db)
+    assert (await tournaments.retry_utr_result(tid, match["id"], organizer, db))["utr_sync"] == "confirm_retry"
+    await db.commit()
+    for _ in range(4):
         processed = await utr_scores.process_next(db)
         await db.refresh(job)
         assert processed, (job.status, job.working_slot, calls)
     assert job.status == "confirmed"
-    assert calls == [("queued", None), ("report_unknown", None), ("confirming", "winner1"),
+    assert calls == [("queued", None), ("report_unknown", None), ("confirming", "winner1"), ("confirm_retry", "winner1"),
                      ("confirming", "winner2"), ("confirming", "loser1"), ("confirming", "loser2")]
     assert not await utr_scores.process_next(db)
     detail = await tournaments.get_tournament(tid, organizer, db)
     assert detail["matches"][0]["utr_sync"] == {"status":"confirmed", "confirmed":4, "players":4}
+    assert detail["matches"][0]["score"] == req.score
+    alerts = (await db.scalars(select(Notification).where(Notification.title.like("UTR %")))).all()
+    assert len(alerts) == 2
+    assert all(alert.user_id == organizer.id and alert.ref_id == tid for alert in alerts)
+
+
+@pytest.mark.asyncio
+async def test_refresh_failure_keeps_existing_record_and_alerts_once(db, enable_utr, monkeypatch):
+    from app.api.v1 import users
+
+    operator = await db.get(User, "1")
+    operator.utr_rating = 3.17
+    monkeypatch.setattr(get_settings(), "UTR_ALERT_USER_PUBLIC_ID", operator.public_id)
+
+    async def rate_limit(*args):
+        return None
+
+    def invalid_cookie(*args):
+        raise RuntimeError("private upstream data")
+
+    monkeypatch.setattr(users, "check_rate_limit", rate_limit)
+    monkeypatch.setattr(utr_accounts, "restore", invalid_cookie)
+    db.add(UtrConnection(user_id=operator.id, player_id="123", member_id="456", cookies=b"mock"))
+    await db.commit()
+    for _ in range(2):
+        record = await users.refresh_my_utr_record(operator, db)
+        assert record.refresh_deferred and float(record.rating) == 3.17
+        await db.commit()
+    alert, = (await db.scalars(select(Notification).where(Notification.title.like("UTR %")))).all()
+    assert alert.user_id == operator.id and "RuntimeError" in alert.content
+    assert "private upstream data" not in alert.content
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.config import get_settings
 from app.core.rate_limit import check_rate_limit
-from app.api.deps import get_current_user, get_optional_user, get_club_admin, _v
+from app.api.deps import get_current_user, get_optional_user, get_club_admin, get_platform_admin, _v
 from app.models.models import (
     Tournament,
     TournamentRegistration,
@@ -1468,6 +1468,22 @@ async def record_result(
         },
     )
     return {"msg": "ok", "utr_sync": utr_sync} if utr_sync else {"msg": "ok"}
+
+
+@router.post("/{ident}/matches/{match_id}/utr-retry")
+async def retry_utr_result(
+    ident: int,
+    match_id: int,
+    _user: User = Depends(get_platform_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    match = await db.scalar(select(TournamentMatch.id)
+        .join(TournamentDraw, TournamentMatch.draw_id == TournamentDraw.id)
+        .where(TournamentDraw.tournament_id == ident, TournamentMatch.id == match_id,
+               TournamentMatch.status == "completed"))
+    if match is None:
+        raise HTTPException(404, "未找到已录分场次")
+    return {"utr_sync": await utr_scores.retry_score(db, match_id)}
 
 
 @router.post("/{ident}/matches/{match_id}/reset")

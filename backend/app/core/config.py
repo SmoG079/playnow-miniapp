@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     UTR_ENABLED: bool = False
     UTR_SESSION_KEY: SecretStr = SecretStr("")
     UTR_REPORT_SESSION: SecretStr = SecretStr("")
+    UTR_ALERT_USER_PUBLIC_ID: str = ""
 
     # WeChat Mini Program
     WX_APP_ID: str = ""

@@ -8,6 +8,7 @@ export interface UtrStats {
   age_group: string | null;
 }
 export interface UtrRecord extends UtrStats {
+  refresh_deferred?: boolean | null;
   utr_synced_at?: string | null;
   nickname: string | null;
   avatar_url: string | null;

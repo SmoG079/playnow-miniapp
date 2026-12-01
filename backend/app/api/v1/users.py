@@ -18,7 +18,7 @@ from app.schemas.schemas import (
     UserUtrRecordResponse,
 )
 
-from app.services import utr_accounts
+from app.services import utr_accounts, utr_alerts
 from app.services.utr_records import import_utr_snapshot
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -38,29 +38,35 @@ async def my_utr_record(current_user: User = Depends(get_platform_admin), db: As
 
 @router.post("/me/utr-record/refresh", response_model=UserUtrRecordResponse)
 async def refresh_my_utr_record(current_user: User = Depends(get_platform_admin), db: AsyncSession = Depends(get_db)):
-    utr_accounts.enabled()
-    await check_rate_limit(f"utr:record:{current_user.id}", 3, 60)
     await utr_accounts.lock_user(db, current_user.id)
     connection = await db.get(UtrConnection, current_user.id, with_for_update=True)
-    if not utr_accounts.ready(connection):
-        raise HTTPException(409, "请绑定或重新登录 UTR 后刷新")
-    client = utr_accounts.restore(connection.cookies)
-    profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
-    if str(profile["player_id"]) != connection.player_id or str(profile["member_id"]) != connection.member_id:
-        raise HTTPException(409, "UTR 账号与绑定档案不一致")
-    label = profile["activity_rank_label"]
-    if isinstance(label, str):
-        label = re.sub(r"^World Activity Rank\s*:?\s*(?:Ages?\s+)?", "", label, flags=re.IGNORECASE)
     try:
-        record = await import_utr_snapshot(db, current_user.id, {
-            "rating": profile["rating"], "played": profile["played"], "won": profile["won"],
-            "lose": profile["lost"], "rank": profile["activity_rank"], "label": label,
-        })
-    except ValueError:
-        raise HTTPException(502, "UTR 返回的战绩格式无法识别，已保留上次数据") from None
+        utr_accounts.enabled()
+        await check_rate_limit(f"utr:record:{current_user.id}", 3, 60)
+        if not utr_accounts.ready(connection):
+            raise HTTPException(409, "UTR 会话已过期")
+        client = utr_accounts.restore(connection.cookies)
+        profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
+        if str(profile["player_id"]) != connection.player_id or str(profile["member_id"]) != connection.member_id:
+            raise HTTPException(409, "UTR 账号与绑定档案不一致")
+        label = profile["activity_rank_label"]
+        if isinstance(label, str):
+            label = re.sub(r"^World Activity Rank\s*:?\s*(?:Ages?\s+)?", "", label, flags=re.IGNORECASE)
+        snapshot = {"rating": profile["rating"], "played": profile["played"], "won": profile["won"],
+                    "lose": profile["lost"], "rank": profile["activity_rank"], "label": label}
+        cookies = utr_accounts.cipher().encrypt(client.export_cookies())
+        expires_at = utr_accounts.profile_expiry(client)
+    except Exception as exc:
+        await utr_alerts.notify(db, "战绩刷新", utr_alerts.error_reason(exc))
+        return (await my_utr_record(current_user, db)).model_copy(update={"refresh_deferred": True})
+    try:
+        record = await import_utr_snapshot(db, current_user.id, snapshot)
+    except ValueError as exc:
+        await utr_alerts.notify(db, "战绩刷新", utr_alerts.error_reason(exc))
+        return (await my_utr_record(current_user, db)).model_copy(update={"refresh_deferred": True})
     record.utr_synced_at = utr_accounts.now()
-    connection.cookies = utr_accounts.cipher().encrypt(client.export_cookies())
-    connection.expires_at = utr_accounts.profile_expiry(client)
+    connection.cookies = cookies
+    connection.expires_at = expires_at
     return await my_utr_record(current_user, db)
 
 

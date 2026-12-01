@@ -6,6 +6,7 @@ import AppShell from "../../components/AppShell.vue";
 import {useInbox} from "../../stores/inbox";
 import {useSession} from "../../stores/session";
 import { request, type PageResult } from "../../services/api";
+import { openPage } from "../../utils/navigation";
 const items = ref<any[]>([]);
 const locallyRead=new Set<number>(),session=useSession();
 let version=0,visible=false;
@@ -59,6 +60,8 @@ async function read(m: any) {
         ><view class="bubble" :class="{ unread: !m.is_read }"
           ><view class="notification-heading"><wd-badge is-dot :hidden="m.is_read" custom-class="notification-dot" :top="4" :right="4"><view class="notification-status-anchor" /></wd-badge><text class="bubble-title">{{ m.title }}</text></view
           ><text class="bubble-text">{{ m.content }}</text
+          ><button v-if="m.ref_type === 'utr_score' && m.ref_id" class="notification-record"
+            @click.stop="read(m); openPage(`/pages/common/tournament-detail?id=${m.ref_id}`)">查看比赛记录</button
           ><text class="bubble-time">{{ notificationTime(m.created_at,true) }}</text></view
         ></view
       ><wd-empty v-if="!loading && !items.length" tip="暂无系统通知" /></view
@@ -112,4 +115,5 @@ async function read(m: any) {
 :deep(.notification-dot) { flex:none;margin-top:7px; }
 .bubble-title { flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.5; }
 .bubble-text { white-space:pre-wrap;overflow-wrap:anywhere; }
+.notification-record { align-self:flex-start;min-height:36px;color:var(--playnow-brand);font-size:13px;text-align:center; }
 </style>

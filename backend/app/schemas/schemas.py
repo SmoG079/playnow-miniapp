@@ -86,6 +86,7 @@ class RatingAssessmentResponse(BaseModel):
 
 
 class UserUtrRecordResponse(BaseModel):
+    refresh_deferred: Optional[bool] = None
     utr_synced_at: Optional[datetime] = None
     nickname: Optional[str] = None
     avatar_url: Optional[str] = None

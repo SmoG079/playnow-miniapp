@@ -158,11 +158,22 @@ const utrSyncText = (match: Match) => {
   const labels: Record<string, string> = {
     queued:"待同步 UTR", reporting:"正在提交 UTR",
     report_unknown:"正在核对 UTR 回执", confirm_unknown:"正在核对 UTR 确认状态",
-    wait_login:"等待参赛者重新登录 UTR", needs_review:"需要核对 UTR 赛果",
+    report_retry:"待补处理 UTR 赛果", confirm_retry:"待补处理 UTR 确认",
+    report_refused:"比分已保存，待 UTR 同步", confirm_refused:"比分已保存，待 UTR 确认",
+    wait_login:"等待参赛者重新登录 UTR", needs_review:"比分已保存，待核对 UTR 赛果",
     confirmed:"UTR 赛果已确认", local_only:"比分仅记录在 PlayNow",
   };
   return labels[sync.status] || `UTR 逐人确认 · ${sync.confirmed ?? 0}/${sync.players ?? 0}`;
 };
+const retryableUtrStatuses = ["report_refused", "confirm_refused", "report_unknown", "confirm_unknown", "wait_login"];
+async function retryUtrResult(match: Match) {
+  try {
+    const result = await run(`matches/${match.id}/utr-retry`);
+    if (result) uni.showToast({ title: "已加入 UTR 处理队列", icon: "none" });
+  } catch {
+    await load();
+  }
+}
 function readScore(score?: string) {
   const sets = (score || "").trim().split(/\s+/).map(part => /^(\d{1,3}):([0-9]{1,3})$/.exec(part));
   return sets.every(Boolean) ? sets.map(part => ({ a: part![1], b: part![2] })) : [{ a: "", b: "" }];
@@ -1132,6 +1143,8 @@ function tie() {
                 variant="plain"
                 @click="reset(m)"
                 >撤销结果</wd-button
+              ><button v-if="s.isPlatformAdmin && m.utr_sync && retryableUtrStatuses.includes(m.utr_sync.status)"
+                class="utr-retry-action" :disabled="busy" @click="retryUtrResult(m)">补处理 UTR</button
               ><text v-if="m.utr_sync" class="muted small">{{utrSyncText(m)}}</text></view
             ></view
           >
@@ -1253,6 +1266,17 @@ function tie() {
   </AppShell>
 </template>
 <style scoped>
+.utr-retry-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--playnow-card-border);
+  border-radius: var(--playnow-field-radius);
+  color: var(--playnow-brand);
+  font-size: 13px;
+}
 .score-row { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 8px; text-align: center; }
 .score-names { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .score-set { margin: 8px 0; }

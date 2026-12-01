@@ -11,25 +11,25 @@ import { localTime } from "../../services/tournaments";
 const session = useSession();
 const record = ref<UtrRecord | null>(null);
 const loading = ref(true), denied = ref(false), error = ref("");
-const canRefresh = ref(false), refreshing = ref(false), refreshError = ref("");
+const canRefresh = ref(false), refreshing = ref(false);
 async function refreshUtr() {
   if (refreshing.value) return;
   refreshing.value = true;
-  refreshError.value = "";
   const current = version;
   try {
-    const account = await utrStatus();
-    if (!account.session_ready) {
+    const account = await utrStatus().catch(() => null);
+    if (account && !account.session_ready) {
       uni.navigateTo({url:"/pages/common/utr-connect", events:{utrBound:()=>{void refreshUtr()}}});
       return;
     }
     const next = await refreshMyUtrRecord();
     if (current === version) {
       record.value = next;
-      uni.showToast({ title: "UTR 数据已同步", icon: "success" });
+      uni.showToast({ title: next.refresh_deferred ? "已保留上次同步数据" : "UTR 数据已同步",
+        icon: next.refresh_deferred ? "none" : "success" });
     }
-  } catch (cause:any) {
-    if (current === version) refreshError.value = cause.message || "UTR 刷新失败，请稍后重试";
+  } catch {
+    if (current === version) uni.showToast({ title: "已保留上次同步数据", icon: "none" });
   } finally {
     refreshing.value = false;
   }
@@ -67,7 +67,7 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
     <template v-else-if="record">
       <view class="utr-hero">
         <view class="utr-player"><view class="utr-avatar"><Photo v-if="record.avatar_url" :src="record.avatar_url" width="40px" height="40px" round /><text v-else>{{ (record.nickname || '球友').slice(0, 1) }}</text></view><view><text class="utr-player-name">{{ record.nickname || '网球爱好者' }}</text><text class="utr-player-sport">网球球员</text></view></view>
-        <view class="utr-rating-heading"><view class="utr-brand">UTR <text class="utr-brand-caption">等级</text></view></view>
+        <view class="utr-rating-heading"><view class="utr-brand">UTR <text class="utr-brand-caption">Rating</text></view></view>
         <view class="utr-rating-row"><view class="utr-primary-rating"><text class="utr-rating-number">{{ utrValue(stats?.rating, 2) }}</text></view><view class="utr-ntrp"><text class="utr-ntrp-label">NTRP 等级</text><text class="utr-ntrp-value">{{ utrValue(record.ntrp_level, 1) }}</text></view></view>
         <view class="utr-hero-footer"><text class="utr-source-brand">UTR 数据</text><text>我的球员档案</text></view>
       </view>
@@ -76,13 +76,12 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
           <text class="utr-section-caption">{{ record.utr_synced_at ? '上次同步 · ' + localTime(record.utr_synced_at) : '尚未从 UTR 刷新' }}</text>
           <wd-button size="small" variant="plain" :loading="refreshing" @click="refreshUtr">刷新 UTR 数据</wd-button>
         </view>
-        <text v-if="refreshError" class="utr-unsynced">{{refreshError}}</text>
         <text v-if="unsynced" class="utr-unsynced">暂无已同步的 UTR 战绩</text>
         <view class="utr-heading"><text class="utr-section-title">比赛数据</text><text class="utr-section-caption">累计战绩</text></view>
         <view class="utr-stat-card"><view class="utr-total"><view><text class="utr-total-label">比赛总场次</text></view><view class="utr-count"><text class="utr-count-value">{{ utrValue(stats?.matches_played) }}</text><text class="utr-unit">场</text></view></view><view class="utr-winloss"><view class="utr-result"><view><text class="utr-result-label">获胜</text></view><view class="utr-count"><text class="utr-result-value">{{ utrValue(stats?.wins) }}</text><text class="utr-unit">场</text></view></view><view class="utr-result"><view><text class="utr-result-label utr-result-loss">失利</text></view><view class="utr-count"><text class="utr-result-value">{{ utrValue(stats?.losses) }}</text><text class="utr-unit">场</text></view></view></view></view>
         <view class="utr-heading utr-ranking-heading"><text class="utr-section-title">{{record.utr_synced_at ? 'World Activity Rank' : '世界排名'}}</text><text class="utr-section-caption">年龄组 · {{ stats?.age_group || '—' }}</text></view>
         <view class="utr-ranking-card"><view class="utr-rank-symbol"><wd-icon name="trophy" size="23px" color="var(--playnow-brand)" /></view><view class="utr-rank-copy"><view class="utr-rank-number"><text v-if="stats?.world_rank !== null && stats?.world_rank !== undefined" class="utr-hash">#</text><text>{{ utrRank(stats?.world_rank) }}</text></view><text class="utr-rank-caption">{{record.utr_synced_at ? '所在年龄组的 UTR 活跃度排名' : '所在年龄段世界排名'}}</text></view></view>
-        <view class="utr-note"><view class="utr-note-heading"><wd-icon name="info-circle" size="13px" /><text>数据说明</text></view><text class="utr-note-copy">{{ record.utr_synced_at ? "排名来自 UTR 档案的活跃度统计。" : UTR_SOURCE_NOTE }}排名更新存在延迟。</text></view>
+        <view class="utr-note"><view class="utr-note-heading"><wd-icon name="info-circle" size="13px" /><text>数据说明</text></view><text class="utr-note-copy">{{ record.utr_synced_at ? "排名来自 UTR 档案的活跃度统计。" : UTR_SOURCE_NOTE }}排名和Rating更新均存在延迟。</text></view>
         <view class="utr-page-footer"><text class="utr-footer-brand">PLAYNOW</text><text>每一次上场，都有记录。</text></view>
       </view>
     </template>

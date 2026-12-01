@@ -404,16 +404,23 @@ class UTR(RegistrationMixin):
 
     def report_score(self, payload: dict) -> dict | None:
         account = self._require_cookie_session()
+        result_id = None
         try:
             receipt = self._submit_score(payload)
         except UTRScoreOutcomeUnknown:
-            return self.reconcile_score(payload)
-        body = receipt["body"]
-        result_id = _results.receipt_id(body)
-        result = _results.parse_result(
-            body, lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
-        )
-        return result or self.reconcile_score(payload, result_id)
+            pass
+        else:
+            body = receipt["body"]
+            result_id = _results.receipt_id(body)
+            result = _results.parse_result(
+                body, lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
+            )
+            if result is not None:
+                return result
+        try:
+            return self.reconcile_score(payload, result_id)
+        except UTRError as exc:
+            raise UTRScoreOutcomeUnknown("UTR 写入回执尚未核实") from exc
 
     def confirm_score(self, saved: dict, slot: str, *, reconcile_only: bool = False) -> dict | None:
         account = self._require_cookie_session()

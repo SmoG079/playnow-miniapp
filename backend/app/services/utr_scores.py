@@ -8,9 +8,35 @@ from sqlalchemy import and_, delete, or_, select
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
-from app.models.models import TournamentRegistration, TournamentTeamMember, UtrConnection, UtrScoreJob, UtrSignup
-from app.services import utr_accounts as accounts
-from app.services.utr_website.client import UTR, UTRAuthError, UTRHTTPError, UTRError, _score_date, _score_payload
+from app.models.models import TournamentDraw, TournamentMatch, TournamentRegistration, TournamentTeamMember, UtrConnection, UtrScoreJob, UtrSignup
+from app.services import utr_accounts as accounts, utr_alerts
+from app.services.utr_website.client import UTR, UTRAuthError, UTRHTTPError, _score_date, _score_payload
+
+
+RETRYABLE = {"report_refused", "confirm_refused", "report_unknown", "confirm_unknown", "wait_login"}
+REPORT_WRITES = ("queued", "report_retry")
+CONFIRM_WRITES = ("confirming", "confirm_retry", "wait_login")
+
+
+async def notify_failure(db, job, operation, reason):
+    tournament_id = await db.scalar(select(TournamentDraw.tournament_id)
+        .join(TournamentMatch, TournamentMatch.draw_id == TournamentDraw.id)
+        .where(TournamentMatch.id == job.match_id))
+    if tournament_id is not None:
+        await utr_alerts.notify(db, operation, reason, tournament_id=tournament_id, match_id=job.match_id)
+
+
+async def retry_score(db, match_id):
+    job = await db.get(UtrScoreJob, match_id, with_for_update=True)
+    if not job or job.status not in RETRYABLE:
+        raise HTTPException(409, "当前场次没有可补处理的 UTR 记录")
+    if job.status == "report_refused":
+        job.status = "report_retry"
+    elif job.status == "confirm_refused":
+        job.status = "confirm_retry"
+    job.claim_id = None
+    job.updated_at = accounts.now() - timedelta(minutes=5)
+    return job.status
 
 
 async def authorize_registration(db, user_id, consent):
@@ -37,8 +63,6 @@ async def prepare_score(db, event, draw, match, req, score):
         if job:
             await db.delete(job)
         return "local_only"
-    if not accounts.available():
-        raise HTTPException(503, "UTR 比分提交暂未开放")
     sides = (
         (req.winner_id, "winner"),
         (match.team_b_id if req.winner_id == match.team_a_id else match.team_a_id, "loser"),
@@ -85,6 +109,9 @@ async def prepare_score(db, event, draw, match, req, score):
         db.add(job)
     job.payload, job.participants = payload, participants
     job.updated_at = accounts.now()
+    if not accounts.available():
+        await utr_alerts.notify(db, "比分提交", "UTR 报分配置暂不可用",
+                                tournament_id=event.id, match_id=match.id)
     return "queued"
 
 
@@ -118,7 +145,7 @@ async def claim_job(db):
     clock = accounts.now()
     stale = clock - timedelta(minutes=5)
     job = await db.scalar(select(UtrScoreJob).where(or_(
-        UtrScoreJob.status.in_(("queued", "confirming")),
+        and_(UtrScoreJob.status.in_((*REPORT_WRITES, "confirming", "confirm_retry")), UtrScoreJob.updated_at <= clock),
         and_(UtrScoreJob.status.in_(("reporting", "accepting", "report_unknown", "confirm_unknown", "wait_login")),
              UtrScoreJob.updated_at <= stale),
     )).order_by(UtrScoreJob.updated_at, UtrScoreJob.match_id).limit(1).with_for_update(skip_locked=True))
@@ -128,7 +155,7 @@ async def claim_job(db):
     job.updated_at = clock
     slot = job.working_slot
     cookies = None
-    if previous in ("queued", "reporting", "report_unknown"):
+    if previous in (*REPORT_WRITES, "reporting", "report_unknown"):
         job.status = "reporting"
     else:
         if not slot:
@@ -138,13 +165,15 @@ async def claim_job(db):
             if not job.result["finalized"]:
                 slot = next(iter(job.participants))
                 job.working_slot = slot
+                await notify_failure(db, job, "对手确认", "参赛者确认齐全，UTR 尚未返回最终赛果")
             await db.commit()
             return None
         player = job.participants[slot]
         connection = await player_connection(db, player["user_id"], player["player_id"])
         if connection is None:
-            job.status = "wait_login" if previous in ("confirming", "wait_login") else "confirm_unknown"
+            job.status = "wait_login" if previous in CONFIRM_WRITES else "confirm_unknown"
             job.working_slot = slot
+            await notify_failure(db, job, "对手确认", "参赛者会话不可用，等待本人重新登录")
             await db.commit()
             return None
         cookies = connection.cookies
@@ -158,8 +187,16 @@ async def claim_job(db):
 def deliver(previous, payload, saved, slot, cookies):
     if cookies is None:
         with report_client() as client:
-            return client.report_score(payload) if previous == "queued" else client.reconcile_score(payload)
+            if previous == "queued":
+                return client.report_score(payload)
+            found = client.reconcile_score(payload)
+            return client.report_score(payload) if found is None and previous == "report_retry" else found
     with accounts.restore(cookies) as client:
+        if previous == "confirm_retry":
+            current = client.confirm_score(saved, slot, reconcile_only=True)
+            if current is None or current["is_rejected"]:
+                return current
+            return client.confirm_score(current, slot)
         return client.confirm_score(saved, slot, reconcile_only=previous in ("accepting", "confirm_unknown"))
 
 
@@ -168,59 +205,60 @@ async def process_next(db):
     if claim is None:
         return False
     match_id, previous, state, claim_id, payload, saved, slot, cookies = claim
-    result, auth_error, refused = None, False, False
+    result, failure = None, None
     try:
         result = await run_in_threadpool(deliver, previous, payload, saved, slot, cookies)
-    except UTRAuthError:
-        auth_error = True
-    except UTRHTTPError as exc:
-        refused = exc.status_code in (400, 403, 409, 422)
-        auth_error = exc.status_code == 401
-        if exc.status_code == 429:
-            delay = exc.retry_after or ""
-            seconds = int(delay) if delay.isdecimal() and len(delay) < 10 else 300
-            job = await db.get(UtrScoreJob, match_id, with_for_update=True, populate_existing=True)
-            if job and (job.status, job.claim_id) == (state, claim_id):
-                # A confirmed rate-limit response means the write was rejected.
-                job.status = previous
-                if previous in ("queued", "confirming"):
-                    job.status = "report_unknown" if previous == "queued" else "confirm_unknown"
-                job.claim_id = None
-                job.updated_at = accounts.now() + timedelta(seconds=max(seconds, 300))
-                await db.commit()
-            return True
-    except (UTRError, HTTPException):
-        pass
+    except Exception as exc:
+        failure = exc
 
     job = await db.get(UtrScoreJob, match_id, with_for_update=True, populate_existing=True)
     if not job or (job.status, job.claim_id) != (state, claim_id):
         await db.rollback()
         return True
-    if result is not None:
+    operation = "对手确认" if slot else "比分提交"
+    reason = None
+    retry_delay = timedelta()
+    status_code = failure.status_code if isinstance(failure, UTRHTTPError) else None
+    auth_error = isinstance(failure, UTRAuthError) or status_code == 401
+    refused = status_code in (400, 403, 409, 422)
+    if status_code == 429:
+        delay = failure.retry_after or ""
+        seconds = int(delay) if delay.isdecimal() and len(delay) < 10 else 300
+        retry_delay = timedelta(seconds=max(seconds, 300))
+        job.status = previous
+        job.working_slot = slot
+        reason = "UTR 限流，任务将按等待时间继续处理"
+    elif result is not None:
         job.result = result
         job.working_slot = None
         if result["is_rejected"]:
             job.status = "needs_review"
+            reason = "UTR 赛果标记为拒绝，需先核对官网记录"
         elif result["finalized"]:
             job.status = "confirmed"
         elif slot and previous in ("accepting", "confirm_unknown") and result["statuses"][slot] != "accepted":
             job.working_slot = slot
             job.status = "confirm_unknown"
+            reason = "UTR 仍未确认此参赛者的回执"
         else:
             job.status = "confirming"
     elif slot:
-        if auth_error and previous in ("confirming", "wait_login"):
+        if auth_error and previous in CONFIRM_WRITES:
             player = job.participants[slot]
             connection = await db.get(UtrConnection, player["user_id"], with_for_update=True)
             if connection and connection.cookies == cookies:
                 connection.expires_at = accounts.now()
             job.status = "wait_login"
         else:
-            job.status = "needs_review" if refused else "confirm_unknown"
+            job.status = "confirm_refused" if refused and previous in CONFIRM_WRITES else "confirm_unknown"
     else:
-        job.status = "needs_review" if refused else "report_unknown"
+        job.status = "report_refused" if (refused or auth_error) and previous in REPORT_WRITES else "report_unknown"
+    if result is None and reason is None:
+        reason = utr_alerts.error_reason(failure) if failure else "尚未取得可核实的 UTR 回执"
     job.claim_id = None
-    job.updated_at = accounts.now()
+    job.updated_at = accounts.now() + retry_delay
+    if reason:
+        await notify_failure(db, job, operation, reason)
     await db.commit()
     return True
 
