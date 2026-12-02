@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, date as Date
+from typing import Annotated
 import secrets
 import random
 import re
@@ -1476,6 +1477,7 @@ async def retry_utr_result(
     match_id: int,
     _user: User = Depends(get_platform_admin),
     db: AsyncSession = Depends(get_db),
+    receipt_id: Annotated[int | None, Query(ge=1, le=2**64-1)] = None,
 ):
     match = await db.scalar(select(TournamentMatch.id)
         .join(TournamentDraw, TournamentMatch.draw_id == TournamentDraw.id)
@@ -1483,7 +1485,7 @@ async def retry_utr_result(
                TournamentMatch.status == "completed"))
     if match is None:
         raise HTTPException(404, "未找到已录分场次")
-    return {"utr_sync": await utr_scores.retry_score(db, match_id)}
+    return {"utr_sync": await utr_scores.retry_score(db, match_id, receipt_id)}
 
 
 @router.post("/{ident}/matches/{match_id}/reset")

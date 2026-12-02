@@ -1143,7 +1143,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                 >撤销结果</wd-button
               ><button v-if="s.isPlatformAdmin && m.utr_sync && retryableUtrStatuses.includes(m.utr_sync.status)"
                 class="utr-retry-action" :disabled="busy" @click="retryUtrResult(m)">补处理 UTR</button
-              ><text v-if="m.utr_sync" class="muted small">{{utrSyncText(m)}}</text></view
+              ><text v-if="s.isPlatformAdmin && m.utr_sync" class="muted small">{{utrSyncText(m)}}</text></view
             ></view
           >
         </view> </view
@@ -1232,7 +1232,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
           block
           :loading="busy"
           @click="submitEdit"
-          >{{ t?.utr_certified && edit === "result" && !form.walkover && !form.is_draw ? "保存并同步 UTR" : "保存" }}</wd-button
+          >{{ edit === 'result' ? '保存比分' : '保存' }}</wd-button
         >
       </view></wd-popup
     >

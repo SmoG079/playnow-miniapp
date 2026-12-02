@@ -384,7 +384,7 @@ class UTR(RegistrationMixin):
             raise UTRAuthError("UTR 会话缺失或过期，请更新 Cookie")
         return self._account
 
-    def _find_result(self, matches: Callable[[dict, dict], bool]) -> dict | None:
+    def _find_results(self, matches: Callable[[dict, dict], bool]) -> dict:
         found = {}
         for path in (_results.FINAL_RESULTS, _results.PENDING_RESULTS):
             response = self._request("GET", API, path, authenticated=True)
@@ -402,6 +402,10 @@ class UTR(RegistrationMixin):
                 result = _results.parse_result(row, matches)
                 if result is not None:
                     found.setdefault(result["result_id"], result)
+        return found
+
+    def _find_result(self, matches: Callable[[dict, dict], bool]) -> dict | None:
+        found = self._find_results(matches)
         if len(found) > 1:
             raise UTRError("UTR 有多条匹配的赛果，无法可靠核对")
         return next(iter(found.values()), None)
@@ -442,14 +446,25 @@ class UTR(RegistrationMixin):
             raise UTRScoreOutcomeUnknown(f"赛果 {saved['result_id']} 尚未核实确认状态；只读核对，不要重发")
         return result
 
-    def reconcile_score(self, payload: dict, result_id: int | None = None) -> dict | None:
+    def existing_score_ids(self, payload: dict, player_id: int) -> list[int]:
+        account = self._require_cookie_session()
+        if account["player_id"] != player_id:
+            raise UTRAuthError("报分会话与参赛球员不匹配")
+        return sorted(self._find_results(lambda row, result: _results.matches_submission(
+            row, result, payload, None, account["member_id"], compare_date=False)))
+
+    def reconcile_score(self, payload: dict, result_id: int | None = None, *, existing_ids: list[int] | None = None) -> dict | None:
         account = self._require_cookie_session()
         return self._find_result(
-            lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
+            lambda row, result: (existing_ids is None or result_id is not None or result["result_id"] not in existing_ids)
+            and _results.matches_submission(row, result, payload, result_id, account["member_id"],
+                                            compare_date=existing_ids is None)
         )
 
-    def report_score(self, payload: dict) -> dict | None:
+    def report_score(self, payload: dict, *, existing_ids: list[int] | None = None, player_id: int | None = None) -> dict | None:
         account = self._require_cookie_session()
+        if player_id is not None and account["player_id"] != player_id:
+            raise UTRAuthError("报分会话与参赛球员不匹配")
         result_id = None
         try:
             receipt = self._submit_score(payload)
@@ -458,13 +473,15 @@ class UTR(RegistrationMixin):
         else:
             body = receipt["body"]
             result_id = _results.receipt_id(body)
+            if existing_ids is not None and result_id in existing_ids:
+                raise UTRScoreOutcomeUnknown("UTR 返回的赛果在本次提交前已存在")
             result = _results.parse_result(
                 body, lambda row, result: _results.matches_submission(row, result, payload, result_id, account["member_id"])
             )
             if result is not None:
                 return result
         try:
-            return self.reconcile_score(payload, result_id)
+            return self.reconcile_score(payload, result_id, existing_ids=existing_ids)
         except UTRError as exc:
             raise UTRScoreOutcomeUnknown("UTR 写入回执尚未核实") from exc
 

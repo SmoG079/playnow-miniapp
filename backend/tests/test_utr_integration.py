@@ -19,7 +19,7 @@ from app.models.models import Notification, Tournament, TournamentRegistration, 
 from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
-from app.services.utr_website.client import UTR, UTRHTTPError
+from app.services.utr_website.client import UTR, UTRHTTPError, _score_payload
 from tests.test_tournaments import db, event, register, draw_at_cutoff
 
 
@@ -29,6 +29,105 @@ def enable_utr(monkeypatch):
     monkeypatch.setattr(settings, "UTR_ENABLED", True)
     monkeypatch.setattr(settings, "UTR_REPORT_SESSION", SecretStr("test-provider-session"))
     monkeypatch.setattr(settings, "UTR_SESSION_KEY", SecretStr(Fernet.generate_key().decode()))
+
+
+def test_reporting_recovers_a_new_receipt_with_a_changed_upstream_date(monkeypatch):
+    from app.services.utr_website import _results
+
+    payload = _score_payload("2026-12-02T07:00:00Z", "S", {"winner1": 100, "loser1": 200}, [(4, 2)], False, None)
+    historical = {"id": 41, "teamType": "S", "sportTypeId": 1, "players": {"winner1": {"id": 100}, "loser1": {"id": 200}},
+                  "score": {"1": {"winner": 4, "loser": 2}}, "date": "2026-11-30T09:00:00Z", "submittingMemberId": 500,
+                  "winner1Status": "accepted", "loser1Status": None, "finalized": False, "isRejected": False}
+    rows = [historical]
+    events = []
+
+    def submit(_client, score):
+        assert score == payload
+        events.append("post")
+        rows.append(dict(historical, id=42, date="2026-12-02T12:18:22"))
+        return {"body": {}}
+
+    def request(_client, method, _origin, path, **_kwargs):
+        assert method == "GET"
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps(rows if path == _results.PENDING_RESULTS else []).encode()
+        return response
+
+    monkeypatch.setattr(UTR, "_require_cookie_session", lambda _: {"member_id": 500, "player_id": 100})
+    monkeypatch.setattr(UTR, "_request", request)
+    monkeypatch.setattr(UTR, "_submit_score", submit)
+    with UTR() as client:
+        baseline = client.existing_score_ids(payload, 100)
+        assert baseline == [41]
+        assert client.report_score(payload, existing_ids=baseline, player_id=100)["result_id"] == 42
+        assert client.reconcile_score(payload, 42)["result_id"] == 42
+        assert client.reconcile_score(payload) is None
+        assert client.reconcile_score(payload, existing_ids=baseline)["result_id"] == 42
+        rows.append(dict(historical, id=43, date="2026-12-02T12:18:24"))
+        with pytest.raises(RuntimeError, match="多条匹配"):
+            client.reconcile_score(payload, existing_ids=baseline)
+    assert events == ["post"]
+
+
+@pytest.mark.asyncio
+async def test_participant_reports_once_then_opponent_accepts_automatically(db, enable_utr, monkeypatch):
+    from app.services.utr_website import _results
+
+    tid, owner = await event(db, 2, TournamentConfig(discipline="singles"))
+    (await db.get(Tournament, tid)).utr_certified = True
+    for uid in (2, 3):
+        db.add(UtrConnection(user_id=str(uid), player_id=str(uid + 100), member_id=str(uid + 200), cookies=str(uid).encode()))
+        await db.flush()
+        await register(db, tid, str(uid))
+    await tournaments.close_registration(tid, owner, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="participant-report", publish=True), owner, db)
+    match, = (await tournaments.get_tournament(tid, owner, db))["matches"]
+    await tournaments.record_result(tid, match["id"], ResultCommand(expected_version=1, winner_id=match["team_a_id"], score="4:2"), owner, db)
+    await db.commit()
+    job = await db.get(UtrScoreJob, match["id"])
+    winner = int(job.participants["winner1"]["player_id"])
+    loser = int(job.participants["loser1"]["player_id"])
+    post_calls = []
+    rows = []
+
+    def restore(cookies):
+        client = UTR()
+        client.test_player = 100 + int(cookies)
+        return client
+
+    def request(client, method, _origin, path, *, authenticated, payload=None):
+        assert authenticated
+        body = []
+        if method == "POST":
+            post_calls.append((path, client.test_player))
+            if path.endswith("submit"):
+                assert client.test_player == winner and set(payload) == set(job.payload) - {"_report"}
+                rows.append({"id": 92, "teamType": "S", "sportTypeId": 1, "players": {"winner1": {"id": winner}, "loser1": {"id": loser}},
+                             "date":"2026-12-02T12:18:22", "submittingMemberId": winner + 100,
+                             "score":{"1":{"winner":4,"loser":2}}, "winner1Status":"accepted", "loser1Status":None,
+                             "finalized":False,"isRejected":False})
+                body = {}  # Simulate an acknowledgement without a usable receipt ID.
+            else:
+                assert path == "/v1/score/92/accept" and client.test_player == loser
+                rows[0] = dict(rows[0], loser1Status="accepted", finalized=True)
+                body = rows[0]
+        elif path == _results.PENDING_RESULTS:
+            body = rows
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps(body).encode()
+        return response
+
+    monkeypatch.setattr(utr_accounts, "restore", restore)
+    monkeypatch.setattr(UTR, "_require_cookie_session", lambda client: {"player_id":client.test_player, "member_id":client.test_player + 100})
+    monkeypatch.setattr(UTR, "_request", request)
+    assert await utr_scores.process_next(db)
+    assert await utr_scores.process_next(db)
+    assert not await utr_scores.process_next(db)
+    assert job.status == "confirmed"
+    assert job.result["result_id"] == 92
+    assert post_calls == [("/v1/score/submit", winner), ("/v1/score/92/accept", loser)]
 
 
 @pytest.mark.asyncio
@@ -109,8 +208,14 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
 
     calls = []
 
+    def score_snapshot(cookies, payload, player_id):
+        assert cookies and int(player_id) == payload["winner1"]["id"]
+        return [899]
+
     def deliver(previous, payload, saved, slot, cookies):
         calls.append((previous, slot))
+        assert cookies
+        assert payload["_report"]["existing"] == [899]
         assert (payload["winnerSet1"], payload["loserSet1"], payload["tiebreakerSet2"]) == ("6", "4", "5")
         if previous == "queued":
             return None  # Lost receipt. The next operation can only reconcile.
@@ -126,6 +231,7 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
         statuses = {**saved["statuses"], slot:"accepted"}
         return {**saved, "statuses":statuses, "finalized":all(statuses.values())}
 
+    monkeypatch.setattr(utr_scores, "score_snapshot", score_snapshot)
     monkeypatch.setattr(utr_scores, "deliver", deliver)
     assert await utr_scores.process_next(db)
     job = await db.get(UtrScoreJob, match["id"])

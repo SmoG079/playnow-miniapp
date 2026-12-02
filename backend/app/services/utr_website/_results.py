@@ -92,7 +92,8 @@ def _utc_second(value: str) -> datetime:
     return date.astimezone(timezone.utc).replace(microsecond=0)
 
 
-def matches_submission(row: dict, result: dict, payload: dict, result_id: int | None, member_id: int) -> bool:
+def matches_submission(row: dict, result: dict, payload: dict, result_id: int | None, member_id: int,
+                       *, compare_date: bool = True) -> bool:
     if result_id is not None and result["result_id"] != result_id:
         return False
     expected_players = {slot: payload[slot]["id"] for slot in SLOTS if slot in payload}
@@ -108,10 +109,8 @@ def matches_submission(row: dict, result: dict, payload: dict, result_id: int | 
             value = score.get("tiebreak" if sets[i - 1][0] > sets[i - 1][1] else "winnerTiebreak")
             if value != int(payload[f"tiebreakerSet{i}"]):
                 return False
-    if result_id is not None:
-        return True
     return (_upstream_id(row["submittingMemberId"]) == member_id
-            and _utc_second(row["date"]) == _utc_second(payload["date"]))
+            and (result_id is not None or not compare_date or _utc_second(row["date"]) == _utc_second(payload["date"])))
 
 
 def same_match(current: dict, saved: dict) -> bool:

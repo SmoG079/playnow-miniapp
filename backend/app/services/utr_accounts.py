@@ -29,7 +29,7 @@ def cipher():
 
 def available():
     settings = get_settings()
-    if not settings.UTR_ENABLED or not settings.UTR_REPORT_SESSION.get_secret_value():
+    if not settings.UTR_ENABLED:
         return False
     try:
         cipher()

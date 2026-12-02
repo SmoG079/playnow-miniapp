@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import get_settings
 from app.models.models import TournamentDraw, TournamentMatch, TournamentRegistration, TournamentTeamMember, UtrConnection, UtrScoreJob, UtrSignup
 from app.services import utr_accounts as accounts, utr_alerts
-from app.services.utr_website.client import UTR, UTRAuthError, UTRHTTPError, _score_date, _score_payload
+from app.services.utr_website.client import UTR, UTRAuthError, UTRError, UTRHTTPError, _score_date, _score_payload
 
 
 RETRYABLE = {"report_refused", "confirm_refused", "report_unknown", "confirm_unknown", "wait_login"}
@@ -26,10 +26,14 @@ async def notify_failure(db, job, operation, reason):
         await utr_alerts.notify(db, operation, reason, tournament_id=tournament_id, match_id=job.match_id)
 
 
-async def retry_score(db, match_id):
+async def retry_score(db, match_id, receipt_id=None):
     job = await db.get(UtrScoreJob, match_id, with_for_update=True)
     if not job or job.status not in RETRYABLE:
         raise HTTPException(409, "当前场次没有可补处理的 UTR 记录")
+    if receipt_id is not None:
+        if job.status != "report_unknown":
+            raise HTTPException(409, "只有回执未核实的报分任务可以关联赛果 ID")
+        job.payload = {**job.payload, "_receipt_id": receipt_id}
     if job.status == "report_refused":
         job.status = "report_retry"
     elif job.status == "confirm_refused":
@@ -79,7 +83,11 @@ async def prepare_score(db, event, draw, match, req, score):
     for team, prefix in sides:
         team_regs = [reg for member, reg in rows if member.team_id == team]
         if len(team_regs) != count or any(not r.utr_player_id for r in team_regs):
-            raise HTTPException(409, "对阵选手缺少报名时绑定的 UTR 球员档案")
+            if job:
+                await db.delete(job)
+            await utr_alerts.notify(db, "比分提交", "对阵选手缺少报名时绑定的 UTR 球员档案",
+                                    tournament_id=event.id, match_id=match.id)
+            return "local_only"
         for index, reg in enumerate(team_regs, 1):
             participants[f"{prefix}{index}"] = {"user_id": reg.user_id, "player_id": reg.utr_player_id}
 
@@ -139,6 +147,51 @@ async def player_connection(db, user_id, player_id):
     return None
 
 
+def score_snapshot(cookies, payload, player_id):
+    with accounts.restore(cookies) as client:
+        return client.existing_score_ids(payload, int(player_id))
+
+
+async def other_unverified_report(db, job):
+    same_score = (
+        UtrScoreJob.payload[key].as_string() == job.payload[key]
+        for key in ("teamType", "winnerSet1", "winnerSet2", "winnerSet3", "loserSet1", "loserSet2", "loserSet3")
+    )
+    same_players = (
+        UtrScoreJob.payload[slot]["id"].as_integer() == job.payload[slot]["id"]
+        for slot in job.participants
+    )
+    return await db.scalar(select(UtrScoreJob.match_id).where(
+        UtrScoreJob.match_id != job.match_id, UtrScoreJob.status.in_(("reporting", "report_unknown")),
+        *same_score, *same_players,
+    ).limit(1))
+
+
+async def reporting_cookies(db, job, previous):
+    context = job.payload.get("_report")
+    if context is None and previous not in REPORT_WRITES:
+        return None  # Older in-flight submissions were made by the configured reporter.
+    candidates = (context["slot"],) if context else job.participants
+    for slot in candidates:
+        player = job.participants[slot]
+        connection = await player_connection(db, player["user_id"], player["player_id"])
+        if connection is None:
+            continue
+        if context is None:
+            if await other_unverified_report(db, job):
+                raise HTTPException(409, "同一对阵已有相同比分等待核对，当前比分已保留")
+            try:
+                existing = await run_in_threadpool(score_snapshot, connection.cookies, job.payload, player["player_id"])
+            except UTRAuthError:
+                connection.expires_at = accounts.now()
+                if not await accounts.renew_connection(connection):
+                    continue
+                existing = await run_in_threadpool(score_snapshot, connection.cookies, job.payload, player["player_id"])
+            job.payload = {**job.payload, "_report": {"slot": slot, "player_id": int(player["player_id"]), "existing": existing}}
+        return connection.cookies
+    raise UTRAuthError("场上选手的 UTR 会话不可用")
+
+
 async def claim_job(db):
     clock = accounts.now()
     stale = clock - timedelta(minutes=5)
@@ -154,6 +207,14 @@ async def claim_job(db):
     slot = job.working_slot
     cookies = None
     if previous in (*REPORT_WRITES, "reporting", "report_unknown"):
+        try:
+            cookies = await reporting_cookies(db, job, previous)
+        except (UTRError, HTTPException) as exc:
+            job.updated_at = clock + timedelta(minutes=5)
+            reason = exc.detail if isinstance(exc, HTTPException) else utr_alerts.error_reason(exc)
+            await notify_failure(db, job, "比分提交", reason)
+            await db.commit()
+            return None
         job.status = "reporting"
     else:
         if not slot:
@@ -183,12 +244,17 @@ async def claim_job(db):
 
 
 def deliver(previous, payload, saved, slot, cookies):
-    if cookies is None:
-        with report_client() as client:
-            if previous == "queued":
-                return client.report_score(payload)
-            found = client.reconcile_score(payload)
-            return client.report_score(payload) if found is None and previous == "report_retry" else found
+    if slot is None:
+        score = dict(payload)
+        context = score.pop("_report", None)
+        receipt = score.pop("_receipt_id", None)
+        with (accounts.restore(cookies) if cookies is not None else report_client()) as client:
+            existing = context["existing"] if context else None
+            if previous != "queued" or receipt is not None:
+                found = client.reconcile_score(score, receipt, existing_ids=existing)
+                if found is not None or receipt is not None or previous != "report_retry":
+                    return found
+            return client.report_score(score, existing_ids=existing, player_id=context["player_id"])
     with accounts.restore(cookies) as client:
         if previous == "confirm_retry":
             current = client.confirm_score(saved, slot, reconcile_only=True)
@@ -250,7 +316,16 @@ async def process_next(db):
         else:
             job.status = "confirm_refused" if refused and previous in CONFIRM_WRITES else "confirm_unknown"
     else:
-        job.status = "report_refused" if (refused or auth_error) and previous in REPORT_WRITES else "report_unknown"
+        if auth_error and cookies is not None:
+            player = job.participants[payload["_report"]["slot"]]
+            connection = await db.get(UtrConnection, player["user_id"], with_for_update=True, populate_existing=True)
+            if connection and connection.cookies == cookies:
+                connection.expires_at = accounts.now()
+            retry_delay = timedelta(minutes=5)
+        if previous not in REPORT_WRITES or not (refused or auth_error):
+            job.status = "report_unknown"
+        else:
+            job.status = "report_retry" if auth_error and cookies is not None else "report_refused"
     if result is None and reason is None:
         reason = utr_alerts.error_reason(failure) if failure else "尚未取得可核实的 UTR 回执"
     job.claim_id = None
