@@ -387,6 +387,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         def complete_registration(self, *, profile, survey, player_action, player_id):
             assert profile["birthday"].isoformat() == "1990-07-10"
             assert (profile["first_name"], profile["last_name"], profile["location"]) == ("XIAOMING", "OUYANG", "SHANGHAI")
+            assert (profile["phone"], profile["phone_country"]) == ("+8613800000000", "CN")
             assert "region" not in profile
             assert survey == {"age_started":14,"frequency":2,"matches_count":3,"levels":["4"]}
             assert player_action == "claim" and player_id == 38011
@@ -451,7 +452,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         assert formatted.json() == {"first_name":"XIAOMING","last_name":"OUYANG","location":"SHANGHAI"}
         submit = {
             "profile":{"first_name":"小明","last_name":"欧阳","location":"BEIJING","region":region,
-                       "phone":"+8613800000000","phone_country":"CN","gender":"F","birthday":"1990-07-10"},
+                       "phone":"13800000000","gender":"F","birthday":"1990-07-10"},
             "survey":{"age_started":14,"frequency":2,"matches_count":3,"levels":["4"]},
             "player_action":"claim","player_id":"38011",
         }

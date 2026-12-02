@@ -17,6 +17,14 @@ onShow(() => enableActivitySharing(false));
 onShareAppMessage(homeShare);
 // #endif
 const session=useSession(),inbox=useInbox(),unread=computed(()=>inbox.systemUnread),latest=ref<any>(null),conversations=ref<Conversation[]>([]),error=ref('');
+const clearingUnread = ref(false);
+async function clearUnread() {
+ if (clearingUnread.value || !inbox.total) return;
+ clearingUnread.value = true;
+ try { await inbox.readAll(); }
+ catch { uni.showToast({ title: '暂时无法清除未读，请重试', icon: 'none' }); }
+ finally { clearingUnread.value = false; }
+}
 let visible=false,version=0,loading=false,page=1,more=false,timer:ReturnType<typeof setTimeout>|undefined;
 function stop(){visible=false;version++;clearTimeout(timer);}
 onHide(stop);onUnload(stop);
@@ -36,7 +44,12 @@ onShow(()=>{visible=true;if(!session.loggedIn){conversations.value=[];latest.val
 onReachBottom(()=>{if(more)void load(true);});
 </script>
 <template>
- <AppShell active="chat"><MainHeader title="消息" /><view class="content main-content">
+ <AppShell active="chat"><MainHeader title="消息">
+  <template #actions>
+   <button v-if="session.loggedIn" class="clear-unread" aria-label="将全部消息标为已读"
+    :disabled="!inbox.total || clearingUnread" @click="clearUnread"><view class="broom-icon" aria-hidden="true" /></button>
+  </template>
+ </MainHeader><view class="content main-content">
   <view v-if="!session.loggedIn" class="empty-state"><text class="muted">登录后即可与球友私信沟通</text><wd-button @click="session.requireLogin('/pages/chat/index')">登录</wd-button></view>
   <template v-else>
    <view class="conv-item" @click="openPage('/pages/chat/system')">
@@ -53,5 +66,10 @@ onReachBottom(()=>{if(more)void load(true);});
  </view></AppShell>
 </template>
 <style scoped>
+.clear-unread{display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto;width:44px;height:44px;border-radius:50%;color:var(--playnow-brand)}
+.clear-unread[disabled]{opacity:.4}
+.broom-icon{position:relative;width:18px;height:24px;transform:rotate(28deg)}
+.broom-icon::before{content:'';position:absolute;left:8px;top:0;width:3px;height:13px;border-radius:3px;background:currentColor}
+.broom-icon::after{content:'';position:absolute;left:1px;top:11px;width:17px;height:12px;background:currentColor;clip-path:polygon(36% 0,64% 0,100% 100%,72% 100%,63% 65%,58% 100%,38% 100%,38% 65%,26% 100%,0 100%)}
 .conv-item{display:flex;align-items:center;gap:12px;padding:20px 0;background:transparent;border-bottom:1px solid var(--playnow-card-border);border-radius:0;margin-bottom:0}.conv-avatar{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center}.system{background:var(--playnow-brand)}.conv-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.conv-body .row{gap:8px}.small{white-space:nowrap;font-size:12px}.peer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.conversation-post{font-size:12px;color:var(--playnow-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.list-error{display:flex;justify-content:center;gap:12px;padding:16px;font-size:12px;color:var(--playnow-muted)}.list-error text:last-child{color:var(--playnow-brand)}
 </style>

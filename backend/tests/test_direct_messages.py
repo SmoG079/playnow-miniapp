@@ -8,7 +8,7 @@ from sqlalchemy import select,func
 from app.api.v1 import messages
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.models import User,MatchPost,Activity,DirectMessage,DirectConversation
+from app.models.models import User,MatchPost,Activity,DirectMessage,DirectConversation,Notification,NotificationType
 from tests.test_tournaments import db
 
 async def setup(db,monkeypatch):
@@ -83,6 +83,27 @@ async def test_history_pagination_and_http_auth(db,monkeypatch):
         assert response.status_code==200 and response.json()['total']==1
         body=response.json()['items'][0]
         assert body['peer'].keys()=={'nickname','avatar_url'}
+
+@pytest.mark.asyncio
+async def test_mark_inbox_read_only_changes_callers_unread_state(db, monkeypatch):
+    c, sender, receiver, outsider = await setup(db, monkeypatch)
+    await messages.send(c['id'], messages.SendMessage(client_id='mark-all-one', content='第一条'), sender, db)
+    await messages.send(c['id'], messages.SendMessage(client_id='mark-all-two', content='回复'), receiver, db)
+    own = Notification(user_id=receiver.id, type=NotificationType.system, title='我的通知')
+    other = Notification(user_id=outsider.id, type=NotificationType.system, title='其他通知')
+    db.add_all([own, other])
+    await db.commit()
+
+    await messages.mark_inbox_read(receiver, db)
+    await db.commit()
+    await db.refresh(own)
+    await db.refresh(other)
+    assert own.is_read and not other.is_read
+    assert (await messages.unread_count(receiver, db))['count'] == 0
+    assert (await messages.unread_count(sender, db))['count'] == 1
+    await messages.send(c['id'], messages.SendMessage(client_id='mark-all-three', content='新消息'), sender, db)
+    assert (await messages.unread_count(receiver, db))['count'] == 1
+
 
 @pytest.mark.parametrize('content',['','   ','x'*2001])
 def test_invalid_text(content):

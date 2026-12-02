@@ -54,9 +54,11 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
     await db.commit()
 
     class BoundClient:
+        profile = {"player_id": 123, "member_id": 456, "rating": None, "rating_range": "1.0–3.0",
+                   "played": 0, "won": 0, "lost": 0, "activity_rank": None, "activity_rank_label": None}
+
         def get_profile(self):
-            return {"player_id": 123, "member_id": 456, "rating": 3.17, "played": 5, "won": 1,
-                    "lost": 4, "activity_rank": None, "activity_rank_label": None}
+            return self.profile
 
         def export_cookies(self):
             return b"updated test session"
@@ -90,9 +92,19 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
             assert (await client.post(path + "/refresh", headers=headers, params=params)).status_code == 403
         before = await client.get(path, headers=headers, params=trial)
         assert before.status_code == 200 and before.json()["rating"] == 3.0
+        estimated = await client.post(path + "/refresh", headers=headers, params=trial)
+        assert estimated.status_code == 200 and estimated.json()["rating_range"] == "1.0–3.0"
+        assert estimated.json()["rating"] is None and estimated.json()["matches_played"] == 0
+        await db.commit()
+        db.expire_all()
+        cached = await client.get(path, headers=headers, params=trial)
+        assert cached.json()["rating_range"] == "1.0–3.0"
+        BoundClient.profile.update(rating=3.17, rating_range=None, played=5, won=1, lost=4)
         refreshed = await client.post(path + "/refresh", headers=headers, params=trial)
         assert refreshed.status_code == 200 and refreshed.json()["rating"] == 3.17
+        assert refreshed.json()["rating_range"] is None
         assert refreshed.json()["matches_played"] == 5
+        await db.refresh(other)
         assert other.utr_rating == Decimal('8.00')
         assert (await client.post("/tournaments/1/matches/1/utr-retry", headers=headers, params=trial)).status_code == 403
 
@@ -165,6 +177,7 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
     upstream = {
         "/v1/player/{player_id}/profile": {
             "myUtrSingles": 3.17,
+            "utrRange": {"minUtr": 1.0, "maxUtr": 3.0},
             "resultCountsSingles": [{"key": 2026, "value": 5}],
             "resultCountsDoubles": [{"key": 2025, "value": 2}],
         },
@@ -179,7 +192,32 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
         client._account = {"player_id": 1, "member_id": 2}
         monkeypatch.setattr(client, "_read_player", upstream.__getitem__)
         assert client.get_profile() == {
-            "player_id": 1, "member_id": 2, "rating": 3.17,
+            "player_id": 1, "member_id": 2, "rating": 3.17, "rating_range": None,
             "played": 7, "won": 3, "lost": 4,
             "activity_rank": 100, "activity_rank_label": "World Activity Rank: Ages 22-29",
         }
+
+
+@pytest.mark.parametrize(("utr_range", "rating", "rating_range"), [
+    ({"minUtr": 1.0, "maxUtr": 3.0}, None, "1.0–3.0"),
+    ({"minUtr": 2.25, "maxUtr": 4.0}, None, "2.25–4.0"),
+    (None, 0.0, None),
+    ({"minUtr": 3.0, "maxUtr": 1.0}, 0.0, None),
+])
+def test_new_utr_profile_can_sync_zero_matches_without_activity_overview(monkeypatch, utr_range, rating, rating_range):
+    from app.services.utr_website.client import UTR
+
+    upstream = {
+        "/v1/player/{player_id}/profile": {
+            "myUtrSingles": 0.0, "resultCountsSingles": [], "resultCountsDoubles": [],
+            "utrRange": utr_range,
+        },
+        "/stats/volumetric/v1/Player/{player_id}/overview": {"data": None},
+    }
+    with UTR() as client:
+        client._account = {"player_id": 1, "member_id": 2}
+        monkeypatch.setattr(client, "_read_player", upstream.__getitem__)
+        result = client.get_profile()
+    assert (result["rating"], result["played"], result["won"], result["lost"]) == (rating, 0, 0, 0)
+    assert result["rating_range"] == rating_range
+    assert result["activity_rank"] is None and result["activity_rank_label"] is None

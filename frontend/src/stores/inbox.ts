@@ -64,7 +64,12 @@ export const useInbox=defineStore('inbox',()=>{
   const previous=unreadFor(id);
   return mutate('direct:'+id,()=>{conversations.value[id]=0;},()=>{conversations.value[id]=previous;},()=>markMessagesRead(id,through),result=>{conversations.value[id]=result.unread_count||0;});
  }
+ function readAll(){
+  return mutate('all',()=>{},()=>{},()=>request('/messages/read-all',{method:'PUT',preservePage:true}),()=>{
+   systemUnread.value=0;conversations.value={};
+  });
+ }
  function start(){active=true;clearTimeout(timer);void refresh();}
  function stop(){active=false;revision++;again=false;clearTimeout(timer);}
- return {systemUnread,directUnread,total,refresh,reset,start,stop,unreadFor,readSystem,readConversation};
+ return {systemUnread,directUnread,total,refresh,reset,start,stop,unreadFor,readSystem,readConversation,readAll};
 });

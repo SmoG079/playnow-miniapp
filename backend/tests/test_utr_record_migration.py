@@ -28,22 +28,23 @@ def test_utr_schema_upgrade_preserves_values(previous):
             if previous:
                 command.upgrade(cfg,'20261015_entry_teams'); c.commit()
                 c.execute(sa.text("INSERT INTO users(id,openid,public_id,nickname,role,ntrp_level,utr_rating) VALUES ('utr-migration','utr-migration','utr-public','Existing user','user',4.5,3.40)")); c.commit()
+                command.upgrade(cfg,'20261201_utr'); c.commit()
+                c.execute(sa.text("INSERT INTO user_utr_records(user_id,matches_played,wins,losses,world_rank,age_group,created_at,updated_at) VALUES ('utr-migration',1,0,1,329791,'22–29',UTC_TIMESTAMP(),UTC_TIMESTAMP())")); c.commit()
             command.upgrade(cfg,'head'); c.commit()
             inspector = sa.inspect(c)
             assert inspector.get_pk_constraint('user_utr_records')['constrained_columns'] == ['user_id']
             assert any(f['constrained_columns'] == ['user_id'] and f['referred_table'] == 'users' and f['referred_columns'] == ['id'] for f in inspector.get_foreign_keys('user_utr_records'))
             columns = {x['name']:x for x in inspector.get_columns('user_utr_records')}
-            for key in ('matches_played','wins','losses','world_rank','age_group','utr_synced_at'): assert columns[key]['nullable']
+            for key in ('matches_played','wins','losses','world_rank','age_group','utr_synced_at','rating_range'): assert columns[key]['nullable']
             assert {'utr_connections','utr_signups','utr_score_jobs'}.issubset(inspector.get_table_names())
             assert 'utr_certified' in {x['name'] for x in inspector.get_columns('tournaments')}
             assert {'utr_player_id','utr_authorized_at'}.issubset(x['name'] for x in inspector.get_columns('tournament_registrations'))
-            assert c.scalar(sa.text('SELECT COUNT(*) FROM user_utr_records')) == 0
+            assert c.scalar(sa.text('SELECT COUNT(*) FROM user_utr_records')) == int(previous)
             if previous:
                 assert tuple(c.execute(sa.text("SELECT role,ntrp_level,utr_rating FROM users WHERE id='utr-migration'")).one()) == ('user',Decimal('4.5'),Decimal('3.40'))
-                c.execute(sa.text("INSERT INTO user_utr_records(user_id,matches_played,wins,losses,world_rank,age_group,created_at,updated_at) VALUES ('utr-migration',1,0,1,329791,'22–29',UTC_TIMESTAMP(),UTC_TIMESTAMP())")); c.commit()
             command.upgrade(cfg,'head'); c.commit()
             if previous:
-                assert tuple(c.execute(sa.text('SELECT matches_played,wins,losses,world_rank,age_group FROM user_utr_records')).one()) == (1,0,1,329791,'22–29')
+                assert tuple(c.execute(sa.text('SELECT matches_played,wins,losses,world_rank,age_group,rating_range FROM user_utr_records')).one()) == (1,0,1,329791,'22–29',None)
                 c.execute(sa.text('UPDATE user_utr_records SET wins=NULL,world_rank=NULL')); c.commit()
                 assert tuple(c.execute(sa.text('SELECT wins,world_rank FROM user_utr_records')).one()) == (None,None)
                 c.execute(sa.text('DELETE FROM user_utr_records')); c.commit()

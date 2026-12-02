@@ -59,7 +59,8 @@ async function refreshUtr() {
 }
 const stats = computed(() => record.value);
 const profile = computed(() => record.value ?? session.user);
-const unsynced = computed(() => !stats.value || [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null));
+const ratingRange = computed(() => stats.value?.rating_range);
+const unsynced = computed(() => !stats.value || (!ratingRange.value && [stats.value.rating, stats.value.matches_played, stats.value.wins, stats.value.losses, stats.value.world_rank].every(value => value === null)));
 const legacyRank = computed(() => !record.value?.utr_synced_at && record.value?.world_rank != null);
 let version = 0;
 function stop() { visible = false; version++; record.value = null; }
@@ -106,7 +107,13 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
       <view class="utr-hero">
         <view class="utr-player"><view class="utr-avatar"><Photo v-if="profile?.avatar_url" :src="profile.avatar_url" width="40px" height="40px" round /><text v-else>{{ (profile?.nickname || '球友').slice(0, 1) }}</text></view><view><text class="utr-player-name">{{ profile?.nickname || '网球爱好者' }}</text><text class="utr-player-sport">网球球员</text></view></view>
         <view class="utr-rating-heading"><view class="utr-brand">UTR <text class="utr-brand-caption">Rating</text></view></view>
-        <view class="utr-rating-row"><view class="utr-primary-rating"><text class="utr-rating-number">{{ utrValue(stats?.rating, 2) }}</text></view><view class="utr-ntrp"><text class="utr-ntrp-label">NTRP 等级</text><text class="utr-ntrp-value">{{ utrValue(profile?.ntrp_level, 1) }}</text></view></view>
+        <view class="utr-rating-row">
+          <view class="utr-primary-rating">
+            <text class="utr-rating-number" :class="{ 'utr-rating-range': ratingRange }">{{ ratingRange || utrValue(stats?.rating, 2) }}</text>
+            <text v-if="ratingRange" class="utr-ntrp-label">预估</text>
+          </view>
+          <view class="utr-ntrp"><text class="utr-ntrp-label">NTRP 等级</text><text class="utr-ntrp-value">{{ utrValue(profile?.ntrp_level, 1) }}</text></view>
+        </view>
         <view class="utr-hero-footer"><text class="utr-source-brand">UTR 数据</text><text>我的球员档案</text></view>
       </view>
       <view class="utr-body">
@@ -136,4 +143,5 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
 .utr-ranking-heading{margin-top:24px;}.utr-ranking-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 18px;border:1px solid var(--playnow-card-border);border-radius:var(--playnow-card-radius);background:#fff;}.utr-rank-symbol{display:flex;flex-direction:column;align-items:flex-start;gap:7px;flex:none;}.utr-rank-en{font-size:12px;line-height:14px;letter-spacing:0;color:var(--playnow-muted);}.utr-rank-copy{min-width:0;text-align:right;}.utr-rank-number{font-size:35px;font-weight:600;line-height:44px;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}.utr-hash{font-size:20px;color:var(--playnow-brand);margin-right:3px;}.utr-rank-caption{display:block;font-size:12px;line-height:16px;color:var(--playnow-muted);margin-top:5px;}.utr-note{padding:13px 3px 0;color:var(--playnow-muted);}.utr-note-heading{display:flex;align-items:center;gap:5px;font-size:12px;line-height:18px;}.utr-note-copy{display:block;margin-top:5px;font-size:12px;line-height:1.85;overflow-wrap:anywhere;}.utr-page-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--playnow-card-border);margin-top:22px;padding-top:13px;color:var(--playnow-muted);font-size:12px;line-height:18px;}.utr-footer-brand{font-weight:600;letter-spacing:0;color:var(--playnow-text);}.utr-feedback{display:flex;flex-direction:column;align-items:center;gap:16px;padding:80px 20px;color:var(--playnow-muted);font-size:14px;line-height:24px;background:var(--playnow-bg);}
 @media(max-width:350px){.utr-hero{padding:12px 16px 16px;}.utr-rating-row{gap:8px;}.utr-rating-number{font-size:56px;}.utr-ntrp{width:90px;padding-left:14px;}.utr-ntrp-value{font-size:36px;}.utr-ranking-card{padding:17px 13px;gap:7px;}.utr-rank-number{font-size:29px;}.utr-body{padding:20px 13px 24px;}.utr-result{padding:0 12px;}.utr-result-value{font-size:25px;}}
 .utr-refresh{align-items:center;flex-wrap:wrap}.utr-refresh .utr-section-caption{flex:1;min-width:120px}
+.utr-rating-number.utr-rating-range{font-size:clamp(25px,9vw,42px);letter-spacing:-1px;}
 </style>

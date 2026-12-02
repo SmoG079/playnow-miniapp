@@ -9,6 +9,7 @@ import { request, type PageResult } from "../../services/api";
 import { openPage } from "../../utils/navigation";
 const items = ref<any[]>([]);
 const locallyRead=new Set<number>(),session=useSession();
+const inbox = useInbox();
 let version=0,visible=false;
 watch(()=>session.user?.id,owner=>{version++;items.value=[];locallyRead.clear();if(owner&&visible)void load();});
 const page = ref(1);
@@ -35,17 +36,21 @@ async function load(reset = true) {
 onShow(() => {visible=true;if(session.requireLogin("/pages/chat/system"))void load();});
 onHide(()=>{visible=false;});onUnload(()=>{visible=false;version++;});
 onReachBottom(() => more.value && load(false));
+function restoreUnread(id: number) {
+  locallyRead.delete(id);
+  const notification = items.value.find(item => item.id === id);
+  if (notification) notification.is_read = false;
+}
 async function read(m: any) {
   if (m.is_read) return;
   const turn=version;
   locallyRead.add(m.id);m.is_read=true;
   try {
-    await useInbox().readSystem(m.id);
+    await inbox.readSystem(m.id);
   } catch (error: any) {
     if(turn!==version)return;
-    locallyRead.delete(m.id);
-    const current=items.value.find(item=>item.id===m.id);if(current)current.is_read=false;
-    uni.showToast({ title: error.message || "标记已读失败", icon: "none" });
+    restoreUnread(m.id);
+    uni.showToast({ title: error?.message || "标记已读失败", icon: "none" });
   }
 }
 </script>

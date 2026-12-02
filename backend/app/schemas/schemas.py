@@ -92,6 +92,7 @@ class UserUtrRecordResponse(BaseModel):
     avatar_url: Optional[str] = None
     ntrp_level: Optional[DecimalAsFloat] = None
     rating: Optional[DecimalAsFloat] = None
+    rating_range: Optional[str] = None
     matches_played: Optional[int] = None
     wins: Optional[int] = None
     losses: Optional[int] = None

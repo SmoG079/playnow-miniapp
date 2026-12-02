@@ -42,6 +42,7 @@ async def my_utr_record(current_user: User = Depends(get_utr_record_user), db: A
     return UserUtrRecordResponse(
         nickname=current_user.nickname, avatar_url=current_user.avatar_url,
         ntrp_level=current_user.ntrp_level, rating=current_user.utr_rating,
+        rating_range=stats.rating_range if stats else None,
         utr_synced_at=stats.utr_synced_at if stats else None,
         **{key: getattr(stats, key, None) for key in ("matches_played", "wins", "losses", "world_rank", "age_group")},
     )
@@ -71,7 +72,7 @@ async def refresh_my_utr_record(current_user: User = Depends(get_utr_record_user
         await utr_alerts.notify(db, "战绩刷新", utr_alerts.error_reason(exc))
         return (await my_utr_record(current_user, db)).model_copy(update={"refresh_deferred": True})
     try:
-        record = await import_utr_snapshot(db, current_user.id, snapshot)
+        record = await import_utr_snapshot(db, current_user.id, snapshot, rating_range=profile["rating_range"])
     except ValueError as exc:
         await utr_alerts.notify(db, "战绩刷新", utr_alerts.error_reason(exc))
         return (await my_utr_record(current_user, db)).model_copy(update={"refresh_deferred": True})

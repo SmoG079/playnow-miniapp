@@ -38,6 +38,7 @@ function goBack() {
     <view class="header-heading" :style="!context ? { minHeight: Math.max(44, navHeight) + 'px', maxWidth: cityWidth + 'px' } : {}">
       <button v-if="back" class="header-back" aria-label="返回" @click="goBack"><wd-icon name="arrow-left" size="23px" /></button>
       <text class="page-title">{{ title }}</text>
+      <slot name="actions" />
     </view>
     <view v-if="context" class="header-context">
       <text>{{ location.city || '未选择地区' }}</text><text class="header-divider">·</text>

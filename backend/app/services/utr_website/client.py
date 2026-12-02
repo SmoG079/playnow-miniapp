@@ -319,12 +319,26 @@ class UTR(RegistrationMixin):
 
         body = self._read_player("/stats/volumetric/v1/Player/{player_id}/overview")
         try:
-            (sport,) = [s for s in body["data"]["sports"] if s["sportKey"] == "tennis"]
-            rank = sport["rank"]
+            overview = body["data"]
+            sports = [] if overview is None else [s for s in overview["sports"] if s["sportKey"] == "tennis"]
+            if not sports and played == 0:
+                rank = None
+            else:
+                (sport,) = sports
+                rank = sport["rank"]
             rank_value, rank_label = (None, None) if rank is None else (rank["value"], rank["label"])
         except (KeyError, TypeError, ValueError):
             raise UTRError("UTR 活跃度概览未返回有效的网球排名") from None
-        return {**self._account, "rating": rating, "played": played, "won": won, "lost": lost,
+        rating_range = None
+        utr_range = profile.get("utrRange")
+        if played == 0 and rating in (None, 0) and isinstance(utr_range, dict):
+            lower, upper = utr_range.get("minUtr"), utr_range.get("maxUtr")
+            if all(type(value) in (int, float) for value in (lower, upper)) and 0 < lower < upper <= 99.99:
+                endpoints = [f"{value:.2f}".removesuffix("0") for value in (lower, upper)]
+                if endpoints[0] != endpoints[1]:
+                    rating_range = "–".join(endpoints)
+                    rating = None
+        return {**self._account, "rating": rating, "rating_range": rating_range, "played": played, "won": won, "lost": lost,
                 "activity_rank": rank_value, "activity_rank_label": rank_label}
 
     def _require_cookie_session(self) -> dict:

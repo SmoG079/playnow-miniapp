@@ -31,6 +31,15 @@ function serverMock(system:number,counts:Record<string,number>){
  vi.mocked(request).mockImplementation(async(url)=>url.includes('/messages/unread-count')?{count:Object.values(server.counts).reduce((a,b)=>a+b,0),by_conversation:{...server.counts}}:{count:server.system});
  return server;
 }
+it('clears both badges with one request and keeps later unread messages', async()=>{
+ const server=serverMock(2,{a:3,b:1}),inbox=useInbox();await inbox.refresh();
+ const write=deferred<any>();vi.mocked(request).mockReturnValueOnce(write.promise);
+ const clearing=inbox.readAll();
+ expect(request).toHaveBeenLastCalledWith('/messages/read-all',{method:'PUT',preservePage:true});
+ server.system=0;server.counts={b:1};write.resolve({msg:'ok'});
+ await clearing;await settle();
+ expect(inbox.systemUnread).toBe(0);expect(inbox.unreadFor('a')).toBe(0);expect(inbox.total).toBe(1);
+});
 it('removes a system badge immediately before the read request finishes and ignores an older poll',async()=>{
  const server=serverMock(1,{}),inbox=useInbox();await inbox.refresh();
  const oldSystem=deferred<any>(),oldDirect=deferred<any>(),read=deferred<any>();

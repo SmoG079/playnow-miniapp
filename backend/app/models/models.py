@@ -54,6 +54,7 @@ class UserUtrRecord(Base):
     losses = Column(Integer, nullable=True)
     world_rank = Column(Integer, nullable=True)
     age_group = Column(String(32), nullable=True)
+    rating_range = Column(String(11), nullable=True)
     utr_synced_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

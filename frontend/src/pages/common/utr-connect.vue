@@ -14,7 +14,7 @@ const passwordChecks = computed(() => utrRegistrationPasswordChecks(password.val
 const pending = ref(false), bound = ref(false), enabled = ref(true);
 const options = ref<UtrOptions | null>(null), needsPlayer = ref(false);
 const playerAction = ref<"create" | "claim" | null>(null), playerId = ref(""), claimConfirmed = ref(false);
-const profile = reactive({ first_name:"", last_name:"", location:"", phone:"", phone_country:"CN", gender:"", birthday:"" });
+const profile = reactive({ first_name:"", last_name:"", location:"", phone:"", gender:"", birthday:"" });
 const survey = reactive({ age_started: null as number | null, frequency:0, matches_count:0, levels:[] as string[] });
 const ageOptions = ["请选择", ...Array.from({length:99}, (_, index) => (index + 2) + " 岁")];
 const region = ref<string[]>([]);
@@ -87,7 +87,7 @@ const statusText: Record<string,string> = {
   rate_limited:"UTR 操作过于频繁，请稍后重试。",
   outcome_unknown:"UTR 未确认这次操作。请先查看邮箱或核对注册进度。",
   official_step_required:"请在 UTR 官网完成当前步骤，再返回小程序登录。",
-  not_advanced:"UTR 未进入下一步，请先核对注册进度。",
+  not_advanced:"UTR 尚未进入下一步，请稍后再次点击「完成注册并绑定」。",
 };
 function tick() {
   const left = (deadline:number) => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
@@ -215,9 +215,13 @@ function submitProfile() {
     error.value = "请选择创建档案，或核对并确认要认领的是本人档案。";
     return;
   }
+  if (profile.phone && !/^1[0-9]{10}$/.test(profile.phone.trim())) {
+    error.value = "请输入 11 位中国大陆手机号。";
+    return;
+  }
   if (!profile.first_name.trim() || !profile.last_name.trim() || !profile.location.trim() ||
       !profile.phone.trim() || !profile.birthday || !profile.gender ||
-      !/^[A-Z]{2}$/.test(profile.phone_country) || !survey.frequency || !survey.matches_count ||
+      !survey.frequency || !survey.matches_count ||
       !survey.levels.length || survey.age_started === null) {
     error.value = "请填完个人资料和网球问卷。";
     return;
@@ -306,6 +310,7 @@ onUnload(stop);
           <view class="muted small name-hint">支持输入中文，离开输入框后转为大写拼音。请核对拼写，多音字可直接修改。</view>
           <view v-if="fieldErrors.last_name || fieldErrors.first_name" class="utr-error" role="alert">{{fieldErrors.last_name || fieldErrors.first_name}}</view>
           <view class="field-label">出生日期（18 周岁及以上）</view><picker mode="date" :end="maxBirthday" :value="profile.birthday" @change="profile.birthday=String($event.detail.value)"><view class="picker-field">{{profile.birthday || '选择出生日期'}}</view></picker>
+          <text class="muted small">未满 18 周岁可在 UTR 官网完成建档后回来登录绑定。</text>
           <view class="field-label">性别</view><picker :range="['女','男']" @change="profile.gender=['F','M'][Number($event.detail.value)]"><view class="picker-field">{{profile.gender === 'F' ? '女' : profile.gender === 'M' ? '男' : '请选择'}}</view></picker>
           <view class="field-label">所在省市</view>
           <picker mode="region" :level="needsDistrict ? 'region' : 'city'" :value="region" @change="selectRegion($event.detail.value)">
@@ -315,8 +320,8 @@ onUnload(stop);
             {{ locationPending ? '正在转换城市名称…' : '提交给 UTR 的城市名称 · ' + profile.location }}
           </view>
           <view v-if="fieldErrors.location" class="utr-error" role="alert">{{fieldErrors.location}}</view>
-          <view class="field-label">手机号（含国际区号）</view><wd-input v-model="profile.phone" :maxlength="24" placeholder="例如 +86 13800000000" />
-          <view class="field-label">手机所属国家代码</view><wd-input v-model="profile.phone_country" :maxlength="2" placeholder="中国大陆为 CN" @change="profile.phone_country=profile.phone_country.toUpperCase()" />
+          <view class="field-label">手机号</view>
+          <view class="phone-field"><text class="phone-prefix">+86</text><wd-input v-model="profile.phone" type="number" :maxlength="11" placeholder="请输入 11 位手机号" /></view>
         </view>
         <view class="creation-section">
           <view class="creation-heading">网球自评问卷</view>
@@ -346,7 +351,6 @@ onUnload(stop);
           </template>
         </view>
         <wd-button block :disabled="!options || formatting > 0 || locationPending" :loading="busy" @click="submitProfile">完成注册并绑定</wd-button>
-        <wd-button block variant="text" @click="act(async () => advance(await utrRegistration()))">核对注册进度</wd-button>
       </template>
       <view v-if="step!=='login' && step!=='signup' && error" class="utr-error" role="alert">{{error}}</view>
     </view>
@@ -444,6 +448,9 @@ onUnload(stop);
 .name-hint{margin-top:6px}
 .utr-error{margin:12px 0;color:#a52b2b}
 .account-error{margin:0}
+.phone-field{display:flex;align-items:center;gap:12px}
+.phone-prefix{flex:none;color:var(--playnow-muted);font-size:14px}
+.phone-field :deep(.wd-input){flex:1;min-width:0}
 .password-rules{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--playnow-muted);font-size:12px;line-height:18px}
 .password-rule-met{color:var(--playnow-brand)}
 .password-rule-note{flex-basis:100%}

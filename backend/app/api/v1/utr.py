@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -64,7 +65,6 @@ class Profile(BaseModel):
     region: Region
     location: str = Field(min_length=1, max_length=200)
     phone: str = Field(min_length=4, max_length=24)
-    phone_country: str = Field(pattern=r"^[A-Z]{2}$")
     gender: Literal["M", "F"]
     birthday: date
 
@@ -245,11 +245,16 @@ async def complete(req: Onboarding, user: User = Depends(get_current_user), db: 
         location = normalize_region(req.profile.region)
         if location != req.profile.location:
             raise ValueError("请重新选择城市，确认发送的英文地名")
+        phone = re.sub(r"[\s-]+", "", req.profile.phone).removeprefix("+86")
+        if not re.fullmatch(r"1[0-9]{10}", phone):
+            raise ValueError("请输入 11 位中国大陆手机号")
         profile = req.profile.model_dump(exclude={"region"})
         profile.update(
             first_name=normalize_name(req.profile.first_name),
             last_name=normalize_name(req.profile.last_name, surname=True),
             location=location,
+            phone="+86" + phone,
+            phone_country="CN",
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None

@@ -62,7 +62,9 @@ def parse_utr_snapshot(payload: Mapping[str, Any]) -> UtrSnapshot:
     )
 
 
-async def import_utr_snapshot(db: AsyncSession, user_id: str, payload: Mapping[str, Any]) -> UserUtrRecord:
+async def import_utr_snapshot(
+    db: AsyncSession, user_id: str, payload: Mapping[str, Any], *, rating_range: str | None = None,
+) -> UserUtrRecord:
     """Caller commits. Lock the canonical users.id row to serialize concurrent imports."""
     snapshot = parse_utr_snapshot(payload)
     user = await db.get(User, user_id, with_for_update=True)
@@ -76,6 +78,7 @@ async def import_utr_snapshot(db: AsyncSession, user_id: str, payload: Mapping[s
         db.add(record)
     # Keep existing canonical rating storage, with NTRP independent and untouched.
     user.utr_rating = snapshot.rating
+    record.rating_range = rating_range
     for field in ('matches_played', 'wins', 'losses', 'world_rank', 'age_group'):
         setattr(record, field, getattr(snapshot, field))
     await db.flush()

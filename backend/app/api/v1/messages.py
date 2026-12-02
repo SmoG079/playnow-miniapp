@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,Field,field_validator
-from sqlalchemy import select,func,or_,case
+from sqlalchemy import select,func,or_,case,update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +12,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.core.rate_limit import check_rate_limit
 from app.core.logger import get_logger
-from app.models.models import User,MatchPost,Tournament,Activity,DirectConversation,DirectMessage,ClubMember,MatchRegistration,TournamentRegistration
+from app.models.models import User,MatchPost,Tournament,Activity,DirectConversation,DirectMessage,ClubMember,MatchRegistration,TournamentRegistration,Notification
 router=APIRouter(prefix='/messages',tags=['messages'])
 logger=get_logger(__name__)
 
@@ -137,6 +137,18 @@ async def unread_count(user:User=Depends(get_current_user),db:AsyncSession=Depen
     marker=case((DirectConversation.participant_a==user.id,DirectConversation.read_a),else_=DirectConversation.read_b)
     rows=(await db.execute(select(DirectMessage.conversation_id,func.count(DirectMessage.id)).join(DirectConversation,DirectMessage.conversation_id==DirectConversation.id).where(or_(DirectConversation.participant_a==user.id,DirectConversation.participant_b==user.id),DirectMessage.sender_id!=user.id,DirectMessage.id>marker).group_by(DirectMessage.conversation_id))).all()
     return dict(count=sum(count for _,count in rows),by_conversation=dict(rows))
+
+@router.put('/read-all')
+async def mark_inbox_read(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    c = DirectConversation
+    owns_a, owns_b = c.participant_a == user.id, c.participant_b == user.id
+    await db.execute(update(c).where(or_(owns_a & (c.read_a < c.last_message_id), owns_b & (c.read_b < c.last_message_id))).values(
+        read_a=case((owns_a, c.last_message_id), else_=c.read_a),
+        read_b=case((owns_b, c.last_message_id), else_=c.read_b),
+    ))
+    await db.execute(update(Notification).where(Notification.user_id == user.id, Notification.is_read.is_(False)).values(is_read=True))
+    return {"msg": "ok"}
+
 
 @router.get('/conversations/{ident}')
 async def detail(ident:str,user:User=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
