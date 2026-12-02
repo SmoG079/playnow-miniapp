@@ -813,13 +813,13 @@ async def register_tournament(
     ).scalar_one_or_none()
     if r and r.admission not in ("cancelled", "expired", "rejected"):
         raise HTTPException(409, "已经报名")
-    player_id = await utr_scores.authorize_registration(db, user.id, req.utr_consent) if t.utr_certified else None
+    player_id = await utr_scores.registration_player_id(db, user.id) if t.utr_certified else None
     if not r:
         r = TournamentRegistration(tournament_id=ident, user_id=user.id)
         db.add(r)
     life.group_capacity(t, req.requested_group)
     r.utr_player_id = player_id
-    r.utr_authorized_at = life.now() if player_id else None
+    r.utr_authorized_at = life.now() if player_id and req.utr_consent else None
     r.requested_group = req.requested_group
     r.gender = req.gender
     r.partner_user_id = None

@@ -77,7 +77,7 @@ it("only the explicit partner invitation button includes an invitation",()=>{
   expect(chat({from:"button",target:{dataset:{shareKind:"partner"}}})).toMatchObject({title:"邀请你成为「周末比赛」的搭档",path:"/pages/common/tournament-detail?id=42&invite=partner%26token"});
 });
 
-it("opens the free registration confirmation for a bound UTR player before submitting", async () => {
+it("uses the ordinary confirmation for a bound UTR player with an expired session", async () => {
   const { ast, context } = pageHooks("tournament-detail");
   const confirm = vi.fn().mockResolvedValue(true);
   const run = vi.fn().mockResolvedValue({ payment: "none" });
@@ -86,7 +86,7 @@ it("opens the free registration confirmation for a bound UTR player before submi
     t: { value: { can_register: true, utr_certified: true, entry_fee: "0.00", payment_method: "offline" } },
     canJoin: { value: true }, cfg: { value: null },
     registration: { requested_group: null, gender: "", entry_team_id: null, entry_seat: null },
-    utrStatus: async () => ({ session_ready: true, player_id: "123" }),
+    utrStatus: async () => ({ bound: true, session_ready: false, player_id: "123" }),
     request: async () => [], registrationNotice, confirm, run,
     computed: (get: () => string) => ({ get value() { return get(); } }),
   });
@@ -99,9 +99,10 @@ it("opens the free registration confirmation for a bound UTR player before submi
     }).outputText, context);
   }
   await context.join();
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("本次活动免费，确认报名？"));
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("UTR 球员档案 #123"));
-  expect(run).toHaveBeenCalledWith("register", expect.objectContaining({ utr_consent: true }));
+  expect(confirm.mock.calls).toEqual([["本次活动免费，确认报名？"]]);
+  expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0][0]).toBe("register");
+  expect(run.mock.calls[0][1]).not.toHaveProperty("utr_consent");
 });
 
 it.each([["post-detail","action"],["tournament-detail","join"]])("%s blocks guest registration before any request",async(page,fn)=>{

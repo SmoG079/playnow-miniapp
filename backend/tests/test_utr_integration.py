@@ -32,26 +32,27 @@ def enable_utr(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_certified_doubles_require_consent_and_confirm_each_player_once(db, enable_utr, monkeypatch):
+async def test_certified_doubles_require_binding_and_confirm_each_player_once(db, enable_utr, monkeypatch):
     tid, organizer = await event(db, 4, TournamentConfig(discipline="doubles", pairing="random"))
     monkeypatch.setattr(get_settings(), "UTR_ALERT_USER_PUBLIC_ID", organizer.public_id)
     tournament = await db.get(Tournament, tid)
     tournament.utr_certified = True
     user = await db.get(User, "2")
-    with pytest.raises(HTTPException, match="授权"):
-        await tournaments.register_tournament(tid, RegistrationCommand(), user, db)
     with pytest.raises(HTTPException, match="绑定"):
-        await tournaments.register_tournament(tid, RegistrationCommand(utr_consent=True), user, db)
+        await tournaments.register_tournament(tid, RegistrationCommand(), user, db)
 
     for uid in range(2, 6):
         identity = str(uid)
-        db.add(UtrConnection(user_id=identity, player_id=str(uid+100), member_id=str(uid+200),
-                             player_name=f"PLAYER {uid}", cookies=b"simulated", expires_at=utr_accounts.now()+timedelta(hours=1)))
+        connection = UtrConnection(user_id=identity, player_id=str(uid+100), member_id=str(uid+200),
+                                   player_name=f"PLAYER {uid}", cookies=b"simulated",
+                                   expires_at=utr_accounts.now()+timedelta(hours=-1 if uid == 2 else 1))
+        db.add(connection)
         await db.flush()
-        response = await register(db, tid, identity, utr_consent=True)
+        response = await register(db, tid, identity)
         participant = await db.get(TournamentRegistration, response["registration_id"])
         assert participant.utr_player_id == str(uid+100)
-        assert participant.utr_authorized_at is not None
+        assert participant.utr_authorized_at is None
+        connection.expires_at = utr_accounts.now() + timedelta(hours=1)
     await tournaments.close_registration(tid, organizer, db)
     await draw_at_cutoff(tid, DrawCommand(idempotency_key="utr-doubles", expected_version=0), organizer, db)
     await tournaments.publish_draw(tid, VersionCommand(expected_version=1), organizer, db)

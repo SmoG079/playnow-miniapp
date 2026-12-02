@@ -39,14 +39,10 @@ async def retry_score(db, match_id):
     return job.status
 
 
-async def authorize_registration(db, user_id, consent):
-    if not accounts.available():
-        raise HTTPException(503, "UTR 赛事报名暂未开放")
-    if not consent:
-        raise HTTPException(409, "请确认 UTR 档案和本赛事报分授权")
+async def registration_player_id(db, user_id):
     connection = await db.get(UtrConnection, user_id, with_for_update=True)
-    if not accounts.ready(connection):
-        raise HTTPException(409, "请绑定或重新登录 UTR 后报名")
+    if connection is None:
+        raise HTTPException(409, "请绑定 UTR 账号后报名")
     return connection.player_id
 
 
@@ -82,8 +78,8 @@ async def prepare_score(db, event, draw, match, req, score):
     count = 1 if team_type == "S" else 2
     for team, prefix in sides:
         team_regs = [reg for member, reg in rows if member.team_id == team]
-        if len(team_regs) != count or any(not (r.utr_player_id and r.utr_authorized_at) for r in team_regs):
-            raise HTTPException(409, "对阵选手尚未完成 UTR 绑定与赛事授权")
+        if len(team_regs) != count or any(not r.utr_player_id for r in team_regs):
+            raise HTTPException(409, "对阵选手缺少报名时绑定的 UTR 球员档案")
         for index, reg in enumerate(team_regs, 1):
             participants[f"{prefix}{index}"] = {"user_id": reg.user_id, "player_id": reg.utr_player_id}
 

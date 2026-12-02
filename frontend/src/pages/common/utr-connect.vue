@@ -316,6 +316,7 @@ onUnload(stop);
         <view class="utr-account-consent">
           <wd-checkbox v-model="accountConsent" :disabled="busy">同意 PlayNow 连接我的 UTR 账号</wd-checkbox>
           <text class="utr-consent-scope">读取 UTR Rating、查看球员档案并同步 UTR 比赛战绩。</text>
+          <text class="utr-consent-scope">报名 UTR 认证赛后，授权 PlayNow 提交比分并代为确认赛果。</text>
         </view>
         <view v-if="error" class="utr-error account-error" role="alert">{{error}}</view>
         <wd-button block :loading="busy" :disabled="!accountConsent" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
