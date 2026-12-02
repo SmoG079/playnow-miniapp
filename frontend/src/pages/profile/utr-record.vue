@@ -25,8 +25,7 @@ const utrPlayerName = ref("");
 const historyLoading = ref(false), historyError = ref(false), historyMore = ref(false);
 const matchOutcome = { win: "获胜", loss: "失利", draw: "平局" };
 let historyPage = 1;
-const utrAction = computed(() => !account.value?.bound ? "绑定 UTR 账号" :
-  account.value.session_ready ? "刷新 UTR 数据" : "重新登录 UTR");
+const utrAction = computed(() => account.value?.bound ? "刷新 UTR 数据" : "绑定 UTR 账号");
 let visible = false;
 let syncAfterBindingFor: string | undefined;
 
@@ -46,26 +45,18 @@ function openUtrBinding() {
 }
 
 async function refreshUtr() {
-  if (refreshing.value) return;
+  const owner = session.user?.id;
+  if (refreshing.value || !session.loggedIn || !owner) return;
   refreshing.value = true;
   const current = version;
-  const owner = session.user?.id;
   try {
-    const state = await utrStatus().catch(() => null);
-    if (current !== version || !session.loggedIn || session.user?.id !== owner) return;
-    if (state && !state.session_ready) {
-      openUtrBinding();
-      return;
-    }
-    if (state) account.value = state;
     const next = await refreshMyUtrRecord();
     if (current === version && session.loggedIn && session.user?.id === owner) {
       record.value = next;
-      uni.showToast({ title: next.refresh_deferred ? "已保留上次同步数据" : "UTR 数据已同步",
-        icon: next.refresh_deferred ? "none" : "success" });
+      if (!next.refresh_deferred) uni.showToast({ title: "UTR 数据已同步", icon: "success" });
     }
   } catch {
-    if (current === version) uni.showToast({ title: "已保留上次同步数据", icon: "none" });
+    // Keep the current snapshot when the request itself cannot complete.
   } finally {
     refreshing.value = false;
   }

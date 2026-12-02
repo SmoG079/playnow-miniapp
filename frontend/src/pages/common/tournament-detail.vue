@@ -150,11 +150,6 @@ function setTiebreak(index:number, side:"a" | "b", value: unknown) {
   const points = tiebreaks[index] || {a:"", b:""};
   tiebreaks[index] = {...points, [side]:String(value)};
 }
-function manageUtrConnection() {
-  if (s.requireLogin(`/pages/common/tournament-detail?id=${id.value}`)) {
-    uni.navigateTo({url:"/pages/common/utr-connect"});
-  }
-}
 const utrSyncText = (match: Match) => {
   const sync = match.utr_sync;
   if (!sync) return "";
@@ -163,7 +158,7 @@ const utrSyncText = (match: Match) => {
     report_unknown:"正在核对 UTR 回执", confirm_unknown:"正在核对 UTR 确认状态",
     report_retry:"待补处理 UTR 赛果", confirm_retry:"待补处理 UTR 确认",
     report_refused:"比分已保存，待 UTR 同步", confirm_refused:"比分已保存，待 UTR 确认",
-    wait_login:"等待参赛者重新登录 UTR", needs_review:"比分已保存，待核对 UTR 赛果",
+    wait_login:"比分已保存，等待 UTR 同步", needs_review:"比分已保存，待核对 UTR 赛果",
     confirmed:"UTR 赛果已确认", local_only:"比分仅记录在 PlayNow",
   };
   return labels[sync.status] || `UTR 逐人确认 · ${sync.confirmed ?? 0}/${sync.players ?? 0}`;
@@ -820,7 +815,7 @@ function tie() {
                     :redirect="`/pages/common/tournament-detail?id=${id}`"
                   /></view></view
               >
-              <view class="intro-section registration-section"><text class="intro-heading">报名须知</text><text v-if="t.utr_certified" class="intro-copy">报名需绑定本人 UTR 账号。比分将提交 UTR，是否计入评级以 UTR 为准。</text><wd-button v-if="t.utr_certified && mine" size="small" variant="text" @click="manageUtrConnection">重新登录 UTR</wd-button><text class="intro-copy">NTRP 等级：{{ t.level_required || '不限' }}</text><text class="intro-copy">报名截止：{{ localTime(t.registration_deadline) }}</text><text class="intro-copy">抽签开放：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">自助取消及退款截止：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">付款方式：{{ paymentLabel(t.entry_fee, t.payment_method || 'online') }}</text><text class="muted small">{{ Number(t.entry_fee) <= 0 ? '本次比赛免费参加。' : t.payment_method === 'offline' ? '报名无需线上支付，费用由组织者线下收取；退费请与组织者协商。' : '退款截止前可申请全额原路退款，截止后无法自助退款。主办方取消赛事全退。' }}</text></view>
+              <view class="intro-section registration-section"><text class="intro-heading">报名须知</text><text v-if="t.utr_certified" class="intro-copy">报名需绑定本人 UTR 账号。比分将提交 UTR，是否计入评级以 UTR 为准。</text><text class="intro-copy">NTRP 等级：{{ t.level_required || '不限' }}</text><text class="intro-copy">报名截止：{{ localTime(t.registration_deadline) }}</text><text class="intro-copy">抽签开放：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">自助取消及退款截止：{{ localTime(t.cancellation_deadline) }}</text><text class="intro-copy">付款方式：{{ paymentLabel(t.entry_fee, t.payment_method || 'online') }}</text><text class="muted small">{{ Number(t.entry_fee) <= 0 ? '本次比赛免费参加。' : t.payment_method === 'offline' ? '报名无需线上支付，费用由组织者线下收取；退费请与组织者协商。' : '退款截止前可申请全额原路退款，截止后无法自助退款。主办方取消赛事全退。' }}</text></view>
             </view>
           </wd-tab>
           <wd-tab title="参与者" name="players"><view class="pane">

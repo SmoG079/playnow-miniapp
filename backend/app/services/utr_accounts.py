@@ -85,11 +85,51 @@ def ready(connection):
     return bool(connection and (not connection.expires_at or connection.expires_at > now()))
 
 
+def encrypt_login(email: str, password: str) -> bytes:
+    return cipher().encrypt(json.dumps({"email": email, "password": password}).encode())
+
+
+async def renew_connection(connection) -> bool:
+    """Renew a locked binding and verify the login still owns the same profile."""
+    if not connection or not connection.login_credentials:
+        return False
+    clock = now()
+    if connection.login_retry_at and connection.login_retry_at > clock:
+        return False
+
+    def login():
+        secret = json.loads(cipher().decrypt(connection.login_credentials))
+        with UTR(email=secret["email"], password=secret["password"], timeout=10) as client:
+            identity = client.login(force=True)
+            if (str(identity["player_id"]), str(identity["member_id"])) != (connection.player_id, connection.member_id):
+                raise UTRAuthError("UTR 账号与绑定档案不一致")
+            return cipher().encrypt(client.export_cookies()), profile_expiry(client)
+
+    try:
+        connection.cookies, connection.expires_at = await run_in_threadpool(login)
+    except UTRHTTPError as exc:
+        if exc.status_code in (400, 401, 403, 422):
+            connection.login_credentials = None
+        else:
+            retry = exc.retry_after or ""
+            delay = int(retry) if retry.isdecimal() and len(retry) <= 6 else 0
+            connection.login_retry_at = now() + timedelta(seconds=max(300, delay))
+        return False
+    except UTRAuthError:
+        connection.login_credentials = None
+        return False
+    except (HTTPException, InvalidToken, UTRError, KeyError, ValueError, TypeError):
+        connection.login_retry_at = now() + timedelta(minutes=5)
+        return False
+    connection.login_retry_at = None
+    return True
+
+
 async def lock_user(db, user_id):
     await db.get(User, user_id, with_for_update=True)
 
 
-async def bind(db, user_id, identity, client):
+async def bind(db, user_id, identity, client, login_credentials: bytes):
     player = identity.get("player_id")
     member = identity.get("member_id")
     if (type(player) is not int or type(member) is not int
@@ -103,6 +143,8 @@ async def bind(db, user_id, identity, client):
         db.add(connection)
     connection.cookies = cipher().encrypt(client.export_cookies())
     connection.expires_at = profile_expiry(client)
+    connection.login_credentials = login_credentials
+    connection.login_retry_at = None
     if client.player_name:
         connection.player_name = client.player_name
     try:

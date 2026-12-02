@@ -41,12 +41,14 @@ def test_utr_schema_upgrade_preserves_values(previous):
             for key in ('matches_played','wins','losses','world_rank','age_group','utr_synced_at','rating_range'): assert columns[key]['nullable']
             assert {'utr_connections','utr_signups','utr_score_jobs'}.issubset(inspector.get_table_names())
             assert next(x for x in inspector.get_columns('utr_connections') if x['name'] == 'player_name')['nullable']
+            for table in ('utr_connections', 'utr_signups'):
+                assert next(x for x in inspector.get_columns(table) if x['name'] == 'login_credentials')['nullable']
             assert 'utr_certified' in {x['name'] for x in inspector.get_columns('tournaments')}
             assert {'utr_player_id','utr_authorized_at'}.issubset(x['name'] for x in inspector.get_columns('tournament_registrations'))
             assert c.scalar(sa.text('SELECT COUNT(*) FROM user_utr_records')) == int(previous)
             if previous:
                 assert tuple(c.execute(sa.text("SELECT role,ntrp_level,utr_rating FROM users WHERE id='utr-migration'")).one()) == ('user',Decimal('4.5'),Decimal('3.40'))
-                assert tuple(c.execute(sa.text("SELECT player_id,member_id,cookies,player_name FROM utr_connections WHERE user_id='utr-migration'")).one()) == ('123','456',b'fixture-session',None)
+                assert tuple(c.execute(sa.text("SELECT player_id,member_id,cookies,player_name,login_credentials FROM utr_connections WHERE user_id='utr-migration'")).one()) == ('123','456',b'fixture-session',None,None)
             command.upgrade(cfg,'head'); c.commit()
             if previous:
                 assert tuple(c.execute(sa.text('SELECT matches_played,wins,losses,world_rank,age_group,rating_range FROM user_utr_records')).one()) == (1,0,1,329791,'22–29',None)

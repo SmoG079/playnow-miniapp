@@ -131,8 +131,10 @@ def report_client():
 
 
 async def player_connection(db, user_id, player_id):
-    connection = await db.get(UtrConnection, user_id)
-    if accounts.ready(connection) and connection.player_id == player_id:
+    connection = await db.get(UtrConnection, user_id, with_for_update=True, populate_existing=True)
+    if connection and connection.player_id == player_id and (
+        accounts.ready(connection) or await accounts.renew_connection(connection)
+    ):
         return connection
     return None
 
@@ -169,7 +171,7 @@ async def claim_job(db):
         if connection is None:
             job.status = "wait_login" if previous in CONFIRM_WRITES else "confirm_unknown"
             job.working_slot = slot
-            await notify_failure(db, job, "对手确认", "参赛者会话不可用，等待本人重新登录")
+            await notify_failure(db, job, "对手确认", "参赛者 UTR 会话续期未成功，比分已保留")
             await db.commit()
             return None
         cookies = connection.cookies
@@ -239,12 +241,12 @@ async def process_next(db):
         else:
             job.status = "confirming"
     elif slot:
-        if auth_error and previous in CONFIRM_WRITES:
+        if auth_error:
             player = job.participants[slot]
-            connection = await db.get(UtrConnection, player["user_id"], with_for_update=True)
+            connection = await db.get(UtrConnection, player["user_id"], with_for_update=True, populate_existing=True)
             if connection and connection.cookies == cookies:
                 connection.expires_at = accounts.now()
-            job.status = "wait_login"
+            job.status = "wait_login" if previous in CONFIRM_WRITES else "confirm_unknown"
         else:
             job.status = "confirm_refused" if refused and previous in CONFIRM_WRITES else "confirm_unknown"
     else:

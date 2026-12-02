@@ -56,10 +56,20 @@ async def refresh_my_utr_record(current_user: User = Depends(get_utr_record_user
     try:
         utr_accounts.enabled()
         await check_rate_limit(f"utr:record:{current_user.id}", 3, 60)
-        if not utr_accounts.ready(connection):
+        already_renewed = not utr_accounts.ready(connection)
+        if already_renewed and not await utr_accounts.renew_connection(connection):
             raise HTTPException(409, "UTR 会话已过期")
         client = utr_accounts.restore(connection.cookies)
-        profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
+        try:
+            profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            connection.expires_at = utr_accounts.now()
+            if already_renewed or not await utr_accounts.renew_connection(connection):
+                raise
+            client = utr_accounts.restore(connection.cookies)
+            profile = await utr_accounts.upstream(client, lambda utr: utr.get_profile())
         if str(profile["player_id"]) != connection.player_id or str(profile["member_id"]) != connection.member_id:
             raise HTTPException(409, "UTR 账号与绑定档案不一致")
         label = profile["activity_rank_label"]

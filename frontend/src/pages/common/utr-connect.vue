@@ -184,7 +184,7 @@ function submitAccount() {
     error.value = "请按密码框下的要求设置密码。";
     return;
   }
-  const body = { email:address, password:password.value };
+  const body = { email:address, password:password.value, remember_login:true };
   password.value = "";
   return act(async () => {
     const result = await utrCommand(signup ? "registration" : "login", body).catch(cause => {
@@ -316,6 +316,7 @@ onUnload(stop);
         <view class="utr-account-consent">
           <wd-checkbox v-model="accountConsent" :disabled="busy">同意 PlayNow 连接我的 UTR 账号</wd-checkbox>
           <text class="utr-consent-scope">读取 UTR Rating、查看球员档案并同步 UTR 比赛战绩。</text>
+          <text class="utr-consent-scope">加密保存 UTR 邮箱和密码，用于会话失效后的自动重新登录。</text>
           <text class="utr-consent-scope">报名 UTR 认证赛后，授权 PlayNow 提交比分并代为确认赛果。</text>
         </view>
         <view v-if="error" class="utr-error account-error" role="alert">{{error}}</view>

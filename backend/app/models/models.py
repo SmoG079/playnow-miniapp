@@ -744,6 +744,8 @@ class UtrConnection(Base):
     player_name = Column(String(128), nullable=True)
     cookies = Column(LargeBinary, nullable=False)
     expires_at = Column(DateTime, nullable=True)
+    login_credentials = Column(LargeBinary, nullable=True)
+    login_retry_at = Column(DateTime, nullable=True)
 
 
 class UtrSignup(Base):
@@ -751,6 +753,7 @@ class UtrSignup(Base):
 
     user_id = Column(_utr_user_key(), ForeignKey("users.id"), primary_key=True)
     session = Column(LargeBinary, nullable=False)
+    login_credentials = Column(LargeBinary, nullable=True)
     expires_at = Column(DateTime, nullable=False)
     code_expires_at = Column(DateTime, nullable=True)
     resend_at = Column(DateTime, nullable=True)

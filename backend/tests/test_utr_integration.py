@@ -219,19 +219,37 @@ async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, 
     headers = {"Authorization": "Bearer " + create_access_token(user_id)}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
         assert (await client.get("/utr/status")).json()["bound"] is False
+        for consent in ({}, {"remember_login": False}):
+            response = await client.post("/utr/login", json={"email": member["email"], "password": "valid-session", **consent})
+            assert response.status_code == 422 and "自动续期" in response.json()["detail"]
+            assert await db.get(UtrConnection, user_id) is None
         for password, reason in [("wrong-password", "UTR 密码可能不正确。请重新输入密码，或到 UTR 官网使用「忘记密码」重置后再绑定。"), ("mfa-required", "额外的安全验证"),
                                  ("missing-session", "未返回有效登录会话")]:
-            response = await client.post("/utr/login", json={"email": member["email"], "password": password})
+            response = await client.post("/utr/login", json={"email": member["email"], "password": password, "remember_login": True})
             assert response.status_code == 409 and reason in response.json()["detail"]
             assert all(value not in response.text for value in (password, "private-mfa-token", "untrusted upstream response"))
             assert await db.get(UtrConnection, user_id) is None
 
-        response = await client.post("/utr/login", json={"email": member["email"], "password": "valid-session"})
+        response = await client.post("/utr/login", json={
+            "email": member["email"], "password": "valid-session", "remember_login": True,
+        })
         assert response.json() == {"state": "complete", "bound": True, "player_id": "123"}
         connection = await db.get(UtrConnection, user_id)
         assert connection is not None and cookie_value.encode() not in connection.cookies
         assert connection.player_name == "XIAOMING LI"
-        assert cookie_value not in response.text
+        assert cookie_value not in response.text and "valid-session" not in response.text
+        assert connection.login_credentials and b"valid-session" not in connection.login_credentials
+
+        connection.expires_at = utr_accounts.now() - timedelta(minutes=1)
+        await db.flush()
+        renewed = await utr_scores.player_connection(db, user_id, "123")
+        assert renewed is connection and utr_accounts.ready(connection)
+
+        connection.expires_at = utr_accounts.now() - timedelta(minutes=1)
+        connection.login_credentials = utr_accounts.encrypt_login(member["email"], "wrong-password")
+        await db.flush()
+        assert await utr_scores.player_connection(db, user_id, "123") is None
+        assert connection.login_credentials is None and connection.player_id == "123"
 
 
 @pytest.mark.asyncio
@@ -257,7 +275,9 @@ async def test_email_signup_explains_password_errors_before_requesting_utr(db, e
     headers = {"Authorization": "Bearer " + create_access_token("2")}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
         path = "/utr/registration"
-        body = {"email": "signup@example.com"}
+        body = {"email": "signup@example.com", "remember_login": True}
+        missing_consent = await client.post(path, json={"email": body["email"], "password": "Abcdefg1"})
+        assert missing_consent.status_code == 422 and "自动续期" in missing_consent.json()["detail"]
         bad_email = await client.post(path, json={**body, "email": "bad address", "password": "Abcdefg1"})
         assert bad_email.status_code == 422 and "注册邮箱" in bad_email.json()["detail"]
         for password in ("lowercase1", "UPPERCASE1", "NoNumbers", "Abcdef1", "Abcdefg1\n"):
@@ -307,7 +327,7 @@ async def test_existing_email_registration_resumes_pending_utr_verification(db, 
     app.dependency_overrides[get_db] = lambda: db
     headers = {"Authorization": "Bearer " + create_access_token("2")}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
-        response = await client.post("/utr/registration", json={"email": "existing@example.com", "password": "Abcdefg1"})
+        response = await client.post("/utr/registration", json={"email": "existing@example.com", "password": "Abcdefg1", "remember_login": True})
         assert response.status_code == 200
         assert response.json()["state"] == "email_verification_required"
         assert response.json()["resumed_existing"] is True
@@ -347,7 +367,7 @@ async def test_utr_login_restarts_player_onboarding_without_local_signup(db, ena
     headers = {"Authorization": "Bearer " + create_access_token("2")}
     assert await db.get(UtrSignup, "2") is None
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
-        result = await client.post("/utr/login", json={"email": "existing@example.com", "password": "Abcdefg1"})
+        result = await client.post("/utr/login", json={"email": "existing@example.com", "password": "Abcdefg1", "remember_login": True})
         assert result.status_code == 200, result.text
         assert result.json()["state"] == "onboarding"
         assert result.json()["next_step"] == "create-player" and not result.json()["bound"]
@@ -426,6 +446,8 @@ async def test_utr_code_already_sent_does_not_require_a_local_validation_timer(d
     app.dependency_overrides[get_db] = lambda: db
     headers = {"Authorization": "Bearer " + create_access_token("2")}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
+        legacy_progress = await client.get("/utr/registration")
+        assert legacy_progress.json() == {"state": "existing_account", "bound": False}
         sent = (await client.post("/utr/registration/code")).json()
         assert sent["outcome"] == "alreadySent" and sent["code_remaining_seconds"] == 0
         assert 0 < sent["resend_in_seconds"] <= 60
@@ -517,11 +539,13 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         assert invalid.status_code == 422
         assert "must-not-echo" not in invalid.text
         response = await client.post("/utr/registration", json={
-            "email":"tester@example.com", "password":"FakePassword42",
+            "email":"tester@example.com", "password":"FakePassword42", "remember_login": True,
         })
         assert response.json()["state"] == "email_verification_required"
         row = await db.scalar(select(UtrSignup))
         assert b"tester@example.com" not in row.session and b"mock-cookie-contents" not in row.session
+        assert row.login_credentials and b"FakePassword42" not in row.login_credentials
+        encrypted_login = row.login_credentials
         sent = (await client.post("/utr/registration/code")).json()
         assert sent["sent"] and 0 < sent["code_remaining_seconds"] <= 60
         denied = (await client.post("/utr/registration/code")).json()
@@ -546,6 +570,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         connection = await db.get(UtrConnection, "2")
         assert connection.player_id == "38011" and connection.member_id == "38012"
         assert b"mock-cookie-contents" not in connection.cookies
+        assert connection.login_credentials == encrypted_login
         assert await db.get(UtrSignup, "2") is None
 
 def test_utr_name_and_region_normalization():

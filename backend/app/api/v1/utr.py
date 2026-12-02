@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -45,6 +45,7 @@ router = APIRouter(prefix="/utr", tags=["utr"], route_class=PrivateInputRoute)
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=100, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: SecretStr = Field(min_length=1, max_length=100)
+    remember_login: StrictBool = False
 
 
 class Code(BaseModel):
@@ -99,6 +100,8 @@ async def status(user: User = Depends(get_current_user), db: AsyncSession = Depe
 
 
 async def start(req, user, db, *, create):
+    if not req.remember_login:
+        raise HTTPException(422, "请在新版小程序中同意连接 UTR 账号和自动续期，再继续。")
     await limit(user.id, "account", 4)
     await accounts.lock_user(db, user.id)
     if create:
@@ -164,14 +167,16 @@ async def start(req, user, db, *, create):
     state = await accounts.upstream(client, start_account)
     if state.get("resumed_existing") and state["state"] == "onboarding":
         return {"state": "existing_account", "bound": False}
+    credentials = accounts.encrypt_login(req.email, req.password.get_secret_value())
     if state["state"] == "complete" and state.get("player_id"):
-        return await accounts.bind(db, user.id, state, client)
+        return await accounts.bind(db, user.id, state, client, credentials)
     pending = await db.get(UtrSignup, user.id, with_for_update=True)
     if pending is None:
         pending = UtrSignup(user_id=user.id)
         db.add(pending)
     pending.expires_at = accounts.now() + timedelta(hours=1)
     pending.code_expires_at = pending.resend_at = None
+    pending.login_credentials = credentials
     accounts.save_signup(pending, client, req.email)
     return accounts.signup_status(state, pending)
 
@@ -190,9 +195,12 @@ async def register(req: Credentials, user: User = Depends(get_current_user), db:
 async def registration_status(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     await limit(user.id, "status", 8)
     signup, client, email = await accounts.pending_client(db, user.id)
+    if not signup.login_credentials:
+        client.close()
+        return {"state": "existing_account", "bound": False}
     state = await accounts.upstream(client, lambda utr: utr.get_registration_status())
     if state["state"] == "complete" and state.get("player_id"):
-        return await accounts.bind(db, user.id, state, client)
+        return await accounts.bind(db, user.id, state, client, signup.login_credentials)
     accounts.save_signup(signup, client, email)
     return accounts.signup_status(state, signup)
 
@@ -275,11 +283,14 @@ async def complete(req: Onboarding, user: User = Depends(get_current_user), db: 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     signup, client, email = await accounts.pending_client(db, user.id)
+    if not signup.login_credentials:
+        client.close()
+        return {"state": "existing_account", "bound": False}
     result = await accounts.upstream(client, lambda utr: utr.complete_registration(
         profile=profile, survey=req.survey.model_dump(),
         player_action=req.player_action, player_id=int(req.player_id) if req.player_id else None,
     ))
     if result["state"] == "complete" and result.get("player_id"):
-        return await accounts.bind(db, user.id, result, client)
+        return await accounts.bind(db, user.id, result, client, signup.login_credentials)
     accounts.save_signup(signup, client, email)
     return accounts.signup_status(result, signup)

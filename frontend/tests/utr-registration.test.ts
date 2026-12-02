@@ -79,7 +79,7 @@ it("resumes an existing account without requesting a fresh code", async () => {
   await page.submitAccount();
   expect(utrCommand).toHaveBeenCalledOnce();
   expect(utrCommand).toHaveBeenCalledWith("registration", {
-    email: "example@example.com", password: "Abcdefg1",
+    email: "example@example.com", password: "Abcdefg1", remember_login: true,
   });
   expect(page.step.value).toBe("code");
 });
