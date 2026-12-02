@@ -218,7 +218,7 @@ async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, 
     headers = {"Authorization": "Bearer " + create_access_token(user_id)}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated", headers=headers) as client:
         assert (await client.get("/utr/status")).json()["bound"] is False
-        for password, reason in [("wrong-password", "邮箱和密码"), ("mfa-required", "额外的安全验证"),
+        for password, reason in [("wrong-password", "UTR 密码可能不正确。请重新输入密码，或到 UTR 官网使用「忘记密码」重置后再绑定。"), ("mfa-required", "额外的安全验证"),
                                  ("missing-session", "未返回有效登录会话")]:
             response = await client.post("/utr/login", json={"email": member["email"], "password": password})
             assert response.status_code == 409 and reason in response.json()["detail"]
@@ -352,6 +352,40 @@ async def test_utr_login_restarts_player_onboarding_without_local_signup(db, ena
         assert result.json()["next_step"] == "create-player" and not result.json()["bound"]
     assert await db.get(UtrSignup, "2") is not None
     assert await db.get(UtrConnection, "2") is None
+
+
+def test_unconfirmed_email_without_available_code_can_retry(monkeypatch):
+    monkeypatch.setattr(UTR, "_registration_account", lambda _: {
+        "emailVerificationRequired": False, "emailConfirmed": False, "onboardingCompleted": False,
+    })
+    with UTR() as client:
+        client._account = {"member_id": 456, "player_id": None}
+        assert client.get_registration_status()["state"] == "email_verification_required"
+        client._account = None
+        reply = client.send_registration_code()
+        assert reply["outcome"] == "verification_not_ready" and not reply["sent"]
+        assert reply["resend_in_seconds"] is None
+        assert client.verify_registration_code("123456")["outcome"] == "verification_not_ready"
+
+
+@pytest.mark.parametrize("ready_after, outcome", [(4, "sent"), (12, "verification_wait_timeout")])
+def test_wait_for_email_code_retries_only_until_ready_or_timeout(monkeypatch, ready_after, outcome):
+    from types import SimpleNamespace
+
+    now = 0
+    attempts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def send(_client):
+        attempts.append(now)
+        return {"outcome": "sent" if now >= ready_after else "verification_not_ready"}
+
+    monkeypatch.setattr(utr, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    assert utr._wait_for_code(None, send)["outcome"] == outcome
+    assert attempts == list(range(0, min(ready_after + 2, 10), 2))
 
 
 @pytest.mark.asyncio

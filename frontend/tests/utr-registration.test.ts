@@ -28,10 +28,11 @@ function openVerificationPage() {
     utrRegistrationPasswordChecks,
     utrCommand: vi.fn(), utrRegistration: vi.fn(),
     utrOptions: vi.fn(), localizeUtrOptions: (options: unknown) => options,
+    setTimeout, clearTimeout,
     uni: { pageScrollTo: vi.fn() },
   });
   const script = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  vm.runInContext(script + '; step.value = "code"; globalThis.page = { email, password, code, codeSeconds, step, verify, sendCode, error, submitAccount, needsPlayer };', context);
+  vm.runInContext(script + '; step.value = "code"; globalThis.page = { email, password, accountConsent, code, codeSeconds, step, verify, sendCode, error, submitAccount, needsPlayer };', context);
   return context;
 }
 
@@ -68,11 +69,12 @@ it("shows a verification failure when UTR rejects the code and the email is stil
   expect(page.error.value).toBe("验证失败：验证码有误，请重新输入。");
 });
 
-it("resumes an existing account without an additional checkbox or requesting a fresh code", async () => {
+it("resumes an existing account without requesting a fresh code", async () => {
   const { page, utrCommand } = openVerificationPage();
   page.step.value = "signup";
   page.email.value = "example@example.com";
   page.password.value = "Abcdefg1";
+  page.accountConsent.value = true;
   utrCommand.mockResolvedValue({ state: "email_verification_required", resumed_existing: true });
   await page.submitAccount();
   expect(utrCommand).toHaveBeenCalledOnce();
@@ -82,20 +84,68 @@ it("resumes an existing account without an additional checkbox or requesting a f
   expect(page.step.value).toBe("code");
 });
 
+it("keeps registration in the code step so sending can be retried", async () => {
+  const { page, utrCommand } = openVerificationPage();
+  page.step.value = "signup";
+  page.email.value = "example@example.com";
+  page.password.value = "Abcdefg1";
+  page.accountConsent.value = true;
+  utrCommand.mockResolvedValueOnce({ state: "email_verification_required" })
+    .mockResolvedValueOnce({ outcome: "verification_wait_timeout" })
+    .mockResolvedValueOnce({ sent: true, code_remaining_seconds: 60, resend_in_seconds: 60 });
+  await page.submitAccount();
+  expect(page.step.value).toBe("code");
+  expect(page.error.value).toContain("发送验证码」重试");
+  await page.sendCode();
+  expect(utrCommand).toHaveBeenLastCalledWith("registration/code");
+  expect(page.codeSeconds.value).toBe(60);
+});
+
+it("stops waiting after ten seconds without issuing a second send", async () => {
+  vi.useFakeTimers();
+  try {
+    const { page, utrCommand } = openVerificationPage();
+    utrCommand.mockReturnValue(new Promise(() => {}));
+    const waiting = page.sendCode();
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(page.error.value).toBe("");
+    await vi.advanceTimersByTimeAsync(1);
+    await waiting;
+    expect(page.error.value).toBe("UTR 官网网络异常，请稍后点击「发送验证码」重试。");
+    expect(utrCommand).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("guides an already verified account to login, then opens player creation directly", async () => {
   const { page, utrCommand } = openVerificationPage();
   page.step.value = "signup";
   page.email.value = "example@example.com";
   page.password.value = "Abcdefg1";
+  page.accountConsent.value = true;
   utrCommand.mockResolvedValueOnce({ state: "existing_account" });
   await page.submitAccount();
   expect(page.step.value).toBe("login");
   expect(page.error.value).toContain("已创建 UTR 账号");
+  expect(page.accountConsent.value).toBe(false);
 
   page.password.value = "Abcdefg1";
+  page.accountConsent.value = true;
   utrCommand.mockResolvedValueOnce({ state: "onboarding", next_step: "create-player" });
   await page.submitAccount();
   expect(utrCommand.mock.calls.map(([path]: [string]) => path)).toEqual(["registration", "login"]);
   expect(page.step.value).toBe("profile");
   expect(page.needsPlayer.value).toBe(true);
+});
+
+it.each(["signup", "login"])("requires explicit consent before submitting %s", (step) => {
+  const { page, utrCommand } = openVerificationPage();
+  page.step.value = step;
+  page.email.value = "example@example.com";
+  page.password.value = "Abcdefg1";
+  expect(page.accountConsent.value).toBe(false);
+  page.submitAccount();
+  expect(utrCommand).not.toHaveBeenCalled();
+  expect(page.error.value).toContain("同意 PlayNow 连接");
 });

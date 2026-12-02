@@ -10,6 +10,7 @@ const session = useSession();
 const instance = getCurrentInstance();
 const step = ref<Step>("choose"), busy = ref(false), error = ref("");
 const email = ref(""), password = ref(""), code = ref("");
+const accountConsent = ref(false);
 const passwordChecks = computed(() => utrRegistrationPasswordChecks(password.value));
 const pending = ref(false), bound = ref(false), enabled = ref(true);
 const options = ref<UtrOptions | null>(null), needsPlayer = ref(false);
@@ -85,8 +86,10 @@ const statusText: Record<string,string> = {
   client_expired:"验证失败：请重新发送验证码。", tooSoon:"请在倒计时结束后重发。",
   dailyLimit:"UTR 已达到当日验证码发送上限。", locked:"验证暂时锁定，请稍后重试。",
   rate_limited:"UTR 操作过于频繁，请稍后重试。",
-  outcome_unknown:"UTR 未确认这次操作。请先查看邮箱或核对注册进度。",
-  official_step_required:"请在 UTR 官网完成当前步骤，再返回小程序登录。",
+  outcome_unknown:"UTR 未确认这次操作。请先查看邮箱，再在当前页面重试。",
+  verification_not_ready:"邮箱尚未验证，UTR 暂未开放发送验证码。请稍后点击「发送验证码」重试。",
+  verification_wait_timeout:"UTR 官网网络异常，请稍后点击「发送验证码」重试。",
+  official_step_required:"UTR 暂时未返回可继续的注册步骤，请稍后重试。",
   not_advanced:"UTR 尚未进入下一步，请稍后再次点击「完成注册并绑定」。",
 };
 function tick() {
@@ -102,6 +105,7 @@ function applyClock(result:UtrProgress) {
 function open(next:Step) {
   error.value = "";
   password.value = "";
+  if (next === "choose" || next === "signup" || next === "login") accountConsent.value = false;
   step.value = next;
   uni.pageScrollTo({ scrollTop:0, duration:0 });
 }
@@ -118,20 +122,36 @@ async function act(action:() => Promise<void>) {
   finally { busy.value = false; }
 }
 async function sendCode() {
-  codeNotice.value = "";
-  const result = await utrCommand("registration/code");
+  codeNotice.value = "正在等待 UTR 发送验证码…";
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let result: UtrProgress;
+  try {
+    result = await Promise.race([
+      utrCommand("registration/code"),
+      new Promise<UtrProgress>(resolve => {
+        timeout = setTimeout(() => resolve({ bound:false, outcome:"verification_wait_timeout" }), 10000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    codeNotice.value = "";
+  }
   applyClock(result);
   if (result.sent) code.value = "";
   if (result.verified) await advance(await utrRegistration());
   else if (result.sent || result.outcome === "alreadySent") codeNotice.value = "请查收 UTR 邮件并输入六位验证码。";
   else error.value = statusText[result.outcome || ""] || "UTR 尚未确认验证码已发送。";
 }
-async function advance(result:UtrProgress, initial = false) {
+function isEmailVerificationStep(result: UtrProgress) {
+  return result.state === "email_verification_required" ||
+    (result.state === "official_step_required" && result.next_step === "verify_email");
+}
+async function advance(result:UtrProgress, initial = step.value === "choose") {
   if (result.bound) { finish(); return; }
   if (result.state === "existing_account") {
     open("login");
     error.value = "这个邮箱已创建 UTR 账号。请登录绑定，继续完成球员档案。";
-  } else if (result.state === "email_verification_required") {
+  } else if (isEmailVerificationStep(result)) {
     open("code");
     applyClock(result);
     if (result.resumed_existing) codeNotice.value = "可直接输入之前收到的验证码。";
@@ -141,10 +161,15 @@ async function advance(result:UtrProgress, initial = false) {
     needsPlayer.value = result.state === "input_required" || result.next_step === "create-player";
     if (!options.value) await loadOptions();
   } else {
-    error.value = statusText[result.state || ""] || "请在 UTR 官网完成当前步骤，再返回小程序登录。";
+    if (step.value === "signup" || step.value === "login") open("choose");
+    error.value = statusText[result.state || ""] || statusText.official_step_required;
   }
 }
 function submitAccount() {
+  if (!accountConsent.value) {
+    error.value = "请先勾选同意 PlayNow 连接你的 UTR 账号。";
+    return;
+  }
   const signup = step.value === "signup";
   const address = email.value.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || address.length > (signup ? 50 : 100)) {
@@ -184,7 +209,7 @@ function verify() {
       if (!result && !verifyError) throw cause;
       return undefined;
     });
-    if (progress && (progress.bound || progress.state !== "email_verification_required")) {
+    if (progress && (progress.bound || !isEmailVerificationStep(progress))) {
       code.value = "";
       codeNotice.value = "";
       await advance(progress);
@@ -288,8 +313,12 @@ onUnload(stop);
             <text class="password-rule-note">特殊符号可选</text>
           </view>
         </template>
+        <view class="utr-account-consent">
+          <wd-checkbox v-model="accountConsent" :disabled="busy">同意 PlayNow 连接我的 UTR 账号</wd-checkbox>
+          <text class="utr-consent-scope">读取 UTR Rating、查看球员档案并同步 UTR 比赛战绩。</text>
+        </view>
         <view v-if="error" class="utr-error account-error" role="alert">{{error}}</view>
-        <wd-button block :loading="busy" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
+        <wd-button block :loading="busy" :disabled="!accountConsent" @click="submitAccount">{{step==='signup' ? '注册并发送验证码' : '登录并绑定'}}</wd-button>
         <wd-button block variant="text" @click="open('choose')">返回账号选项</wd-button>
       </view>
       <view v-if="step==='code'" class="creation-section flow">
@@ -358,6 +387,20 @@ onUnload(stop);
 </template>
 <style scoped lang="scss">
 @use "../../styles/creation-form.scss";
+
+.utr-account-consent {
+  padding: 10px 12px 12px;
+  border: 1px solid var(--playnow-card-border);
+  border-radius: var(--playnow-field-radius);
+  background: var(--playnow-bg);
+}
+.utr-consent-scope {
+  display: block;
+  margin-left: 26px;
+  color: var(--playnow-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
 .flow{display:flex;flex-direction:column;gap:10px}
 .flow .field-label{margin:0}
 

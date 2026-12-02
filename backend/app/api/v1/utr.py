@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import re
+import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -138,6 +139,8 @@ async def start(req, user, db, *, create):
             if exc.status_code in (400, 401, 422):
                 if recovering_existing:
                     raise HTTPException(422, "UTR 未接受注册，也未能恢复账号。请核对邮箱和密码，或到 UTR 官网检查账号状态。") from None
+                if exc.status_code == 401 and not create:
+                    raise HTTPException(409, "UTR 密码可能不正确。请重新输入密码，或到 UTR 官网使用「忘记密码」重置后再绑定。") from None
                 raise HTTPException(409, "UTR 未接受登录，请核对邮箱和密码，并确认账号已激活。") from None
             if exc.status_code == 403:
                 raise HTTPException(409, "UTR 拒绝本次登录，请登录 UTR 官网检查账号状态或完成安全验证。") from None
@@ -202,9 +205,22 @@ async def send_code(user: User = Depends(get_current_user), db: AsyncSession = D
         client.close()
         return accounts.signup_status({"outcome": "tooSoon", "sent": False}, signup)
     send = UTR.resend_registration_code if signup.resend_at else UTR.send_registration_code
-    result = await accounts.upstream(client, send)
+    result = await accounts.upstream(client, lambda utr: _wait_for_code(utr, send))
     accounts.save_signup(signup, client, email, result)
     return accounts.signup_status(result, signup)
+
+
+def _wait_for_code(client, send):
+    deadline = time.monotonic() + 10
+    while True:
+        result = send(client)
+        if result["outcome"] != "verification_not_ready":
+            return result
+        wait = deadline - time.monotonic()
+        if wait > 0:
+            time.sleep(min(2, wait))
+        if time.monotonic() >= deadline:
+            return {**result, "outcome": "verification_wait_timeout"}
 
 
 @router.post("/registration/verify")

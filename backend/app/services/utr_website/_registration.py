@@ -171,10 +171,8 @@ class RegistrationMixin:
 
         body = self._registration_account()
         result = dict(self._account)
-        if body["emailVerificationRequired"]:
+        if body["emailVerificationRequired"] or not body["emailConfirmed"]:
             return {**result, "state": "email_verification_required", "next_step": "verify_email"}
-        if not body["emailConfirmed"]:
-            return {**result, "state": "official_step_required", "next_step": "verify_email"}
         if body["onboardingCompleted"]:
             return {**result, "state": "complete", "next_step": None}
         path = "/v2/onboarding"
@@ -220,7 +218,7 @@ class RegistrationMixin:
         if not account["emailVerificationRequired"]:
             if account["emailConfirmed"]:
                 return self._code_reply("alreadyVerified", sent=False)
-            return self._code_reply("official_step_required", sent=False)
+            return self._code_reply("verification_not_ready")
         outcome, delay, response = self._email_verification("send", {"trigger": trigger}, SEND_OUTCOMES)
         now = time.monotonic()
         if outcome == "sent":
@@ -269,7 +267,7 @@ class RegistrationMixin:
             "outcome": outcome, "sent": sent, "verified": verified,
             "retry_after_seconds": delay, "http_status": response.status_code if response is not None else None,
             "retry_after": response.headers.get("Retry-After") if response is not None else None,
-            "next_step": "registration_status" if verified else "official_step_required" if outcome == "official_step_required" else "verify_email",
+            "next_step": "registration_status" if verified else "verify_email",
             **self.registration_code_status(),
         }
 
@@ -281,7 +279,7 @@ class RegistrationMixin:
         if self._account is None:
             account = self._registration_account()
             if not account["emailVerificationRequired"]:
-                return self._code_reply("alreadyVerified" if account["emailConfirmed"] else "official_step_required")
+                return self._code_reply("alreadyVerified" if account["emailConfirmed"] else "verification_not_ready")
         outcome, delay, response = self._email_verification("verify", {"code": code}, VERIFY_OUTCOMES)
         if outcome == "expired":
             self._registration_expires_at = time.monotonic()
