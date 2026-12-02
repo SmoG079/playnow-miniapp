@@ -101,17 +101,22 @@ it("keeps registration in the code step so sending can be retried", async () => 
   expect(page.codeSeconds.value).toBe(60);
 });
 
-it("stops waiting after ten seconds without issuing a second send", async () => {
+it("honors a successful response after ten seconds without issuing a second send", async () => {
   vi.useFakeTimers();
   try {
     const { page, utrCommand } = openVerificationPage();
-    utrCommand.mockReturnValue(new Promise(() => {}));
+    utrCommand.mockReturnValue(new Promise(resolve => {
+      setTimeout(() => resolve({ sent: true, code_remaining_seconds: 60, resend_in_seconds: 60 }), 11000);
+    }));
     const waiting = page.sendCode();
     await vi.advanceTimersByTimeAsync(9999);
     expect(page.error.value).toBe("");
     await vi.advanceTimersByTimeAsync(1);
+    expect(page.error.value).toBe("");
+    await vi.advanceTimersByTimeAsync(1000);
     await waiting;
-    expect(page.error.value).toBe("UTR 官网网络异常，请稍后点击「发送验证码」重试。");
+    expect(page.error.value).toBe("");
+    expect(page.codeSeconds.value).toBe(60);
     expect(utrCommand).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();

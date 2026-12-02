@@ -24,6 +24,7 @@ export interface UtrMatch {
   score: string | null;
   outcome: "win" | "loss" | "draw";
   walkover: boolean;
+  utr_result_id?: string | null;
 }
 export const UTR_SOURCE_NOTE = "所有数据（包括世界排名）均来自 UTR 官网。世界排名仅代表所在年龄段在 UTR 系统中按积分排序产生的世界排名，不能严格代表真实水平差异。";
 

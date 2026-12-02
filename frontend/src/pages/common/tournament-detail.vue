@@ -138,19 +138,12 @@ const form = reactive({
 });
 const scoreSets = ref([{ a: "", b: "" }]);
 const scoreError = ref("");
-const tiebreaks = reactive<Record<number, { a: string; b: string }>>({});
-function isTiebreak(set: {a:string; b:string}) {
-  const a = Number(set.a), b = Number(set.b);
-  return Math.min(a,b) === 6 && Math.max(a,b) === 7;
-}
-function setTiebreak(index:number, side:"a" | "b", value: unknown) {
-  const points = tiebreaks[index] || {a:"", b:""};
-  tiebreaks[index] = {...points, [side]:String(value)};
-}
+const scheduleError = ref("");
 const utrSyncText = (match: Match) => {
   const sync = match.utr_sync;
   if (!sync) return "";
   const labels: Record<string, string> = {
+    draft:"比分已保存，尚未提交 UTR",
     queued:"待同步 UTR", reporting:"正在提交 UTR",
     report_unknown:"正在核对 UTR 回执", confirm_unknown:"正在核对 UTR 确认状态",
     report_retry:"待补处理 UTR 赛果", confirm_retry:"待补处理 UTR 确认",
@@ -161,6 +154,18 @@ const utrSyncText = (match: Match) => {
   return labels[sync.status] || `UTR 逐人确认 · ${sync.confirmed ?? 0}/${sync.players ?? 0}`;
 };
 const retryableUtrStatuses = ["report_refused", "confirm_refused", "report_unknown", "confirm_unknown", "wait_login"];
+async function submitUtrDraft(match: Match) {
+  const token = match.utr_sync?.draft_token;
+  const version = t.value?.draw_version;
+  if (!token || !version || busy.value) return;
+  if (!(await confirm(`确认将比分 ${match.score} 提交 UTR？提交后该比分将锁定。`))) return;
+  try {
+    const result = await run(`matches/${match.id}/utr-submit`, { expected_version: version, draft_token: token });
+    if (result) uni.showToast({ title: "已提交，后台处理中", icon: "none" });
+  } catch (error) {
+    uni.showModal({ title: "提交未完成", content: error instanceof Error ? error.message : "请刷新后核对比分状态", showCancel: false });
+  }
+}
 async function retryUtrResult(match: Match) {
   try {
     const result = await run(`matches/${match.id}/utr-retry`);
@@ -573,8 +578,8 @@ function openEdit(m: Match, mode: "result" | "schedule") {
   selected.value = m;
   edit.value = mode;
   scoreSets.value = readScore(m.score);
-  for (const key of Object.keys(tiebreaks)) delete tiebreaks[Number(key)];
   scoreError.value = "";
+  scheduleError.value = "";
   Object.assign(form, {
     winner: m.winner_id || 0,
     reason: "",
@@ -593,19 +598,17 @@ async function submitEdit() {
       scoreError.value = "请填写每盘双方的数字比分";
       return;
     }
-    const utrTiebreaks: Record<number, number> = {};
     if (t.value?.utr_certified && !form.walkover && !form.is_draw) {
       for (const [index, set] of scoreSets.value.entries()) {
-        if (!isTiebreak(set)) continue;
-        const points = tiebreaks[index];
-        const aWins = Number(set.a) === 7;
-        const winner = Number(aWins ? points?.a : points?.b);
-        const loser = Number(aWins ? points?.b : points?.a);
-        if (!points || !/^\d{1,3}$/.test(points.a) || !/^\d{1,3}$/.test(points.b) || winner <= loser) {
-          scoreError.value = "请填写双方抢七得分，并核对该盘胜方";
+        const a = Number(set.a), b = Number(set.b);
+        if (Math.min(a, b) === 3 && Math.max(a, b) === 4) {
+          scoreError.value = `第 ${index + 1} 盘不能以 4:3 或 3:4 结束。四局制打到 3:3 后不能仅领先一局完赛。`;
           return;
         }
-        utrTiebreaks[index + 1] = loser;
+        if (Math.min(a, b) === 5 && Math.max(a, b) === 6) {
+          scoreError.value = `第 ${index + 1} 盘不能以 6:5 结束。5:5 后须领先两局，6:6 时进入抢七。`;
+          return;
+        }
       }
     }
     const score = form.walkover ? "" : scoreSets.value.map(set => `${Number(set.a)}:${Number(set.b)}`).join(" ");
@@ -616,7 +619,6 @@ async function submitEdit() {
         winner_id: form.is_draw ? null : form.winner,
         is_draw: form.is_draw,
         score,
-        ...(t.value?.utr_certified ? {utr_tiebreaks:utrTiebreaks} : {}),
         walkover: form.walkover,
         reason: form.reason,
       },
@@ -625,19 +627,25 @@ async function submitEdit() {
       scoreError.value = error.message || "比分保存失败";
       return;
     }
-  }
-  else
-    await run(
-      `matches/${selected.value?.id}/schedule`,
-      {
+  } else {
+    scheduleError.value = "";
+    const start = new Date(`${form.date}T${form.time}:00+08:00`);
+    if (!form.court || !Number.isFinite(start.getTime())) {
+      scheduleError.value = "请选择场地、日期和开始时间";
+      return;
+    }
+    try {
+      const result = await run(`matches/${selected.value?.id}/schedule`, {
         expected_version: t.value?.draw_version,
         court: form.court,
-        start_time: new Date(
-          `${form.date}T${form.time}:00+08:00`,
-        ).toISOString(),
-      },
-      "PUT",
-    );
+        start_time: start.toISOString(),
+      }, "PUT");
+      if (result?.duration_adjusted) uni.showToast({ title: "排场已保存，预计时长已缩短", icon: "none" });
+    } catch (error) {
+      scheduleError.value = error instanceof Error ? error.message : "排场保存失败，请重试";
+      return;
+    }
+  }
   popup.value = false;
 }
 async function reset(m: Match) {
@@ -1119,6 +1127,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
               >#{{ m.id }} · 第 {{ m.round_no }} 轮 ·
               {{ teamName(t.teams, m.team_a_id, t.registrations) }} vs
               {{ teamName(t.teams, m.team_b_id, t.registrations) }}</text
+            ><text v-if="m.score">{{ m.score }}</text
             ><view class="choices"
               ><wd-button
                 v-if="m.status === 'pending'"
@@ -1128,7 +1137,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                 >排场</wd-button
               ><wd-button
                 v-if="t.draw_published && m.team_a_id && m.team_b_id"
-                :disabled="!!m.utr_sync && !['queued','local_only'].includes(m.utr_sync.status)"
+                :disabled="!!m.utr_sync && !['draft','local_only'].includes(m.utr_sync.status)"
                 size="small"
                 @click="openEdit(m, 'result')"
                 >{{
@@ -1136,14 +1145,15 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                 }}</wd-button
               ><wd-button
                 v-if="m.status === 'completed'"
-                :disabled="!!m.utr_sync && !['queued','local_only'].includes(m.utr_sync.status)"
+                :disabled="!!m.utr_sync && !['draft','local_only'].includes(m.utr_sync.status)"
                 size="small"
                 variant="plain"
                 @click="reset(m)"
                 >撤销结果</wd-button
+              ><wd-button v-if="m.utr_sync?.status === 'draft'" size="small" :disabled="busy" @click="submitUtrDraft(m)">比分提交UTR</wd-button
               ><button v-if="s.isPlatformAdmin && m.utr_sync && retryableUtrStatuses.includes(m.utr_sync.status)"
                 class="utr-retry-action" :disabled="busy" @click="retryUtrResult(m)">补处理 UTR</button
-              ><text v-if="s.isPlatformAdmin && m.utr_sync" class="muted small">{{utrSyncText(m)}}</text></view
+              ><text v-if="m.utr_sync && (s.isPlatformAdmin || m.utr_sync.status === 'draft')" class="muted small">{{utrSyncText(m)}}</text></view
             ></view
           >
         </view> </view
@@ -1187,14 +1197,6 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                 <text aria-hidden="true">:</text>
                 <wd-input v-model="set.b" type="number" :maxlength="3" :placeholder="'第 ' + (index + 1) + ' 盘'" />
               </view>
-              <view v-if="t?.utr_certified && !form.is_draw && isTiebreak(set)" class="utr-tiebreak">
-                <text class="field-label">第 {{index+1}} 盘抢七比分</text>
-                <view class="score-row">
-                  <wd-input :model-value="tiebreaks[index]?.a || ''" type="number" :maxlength="3" @update:model-value="setTiebreak(index, 'a', $event)" />
-                  <text aria-hidden="true">:</text>
-                  <wd-input :model-value="tiebreaks[index]?.b || ''" type="number" :maxlength="3" @update:model-value="setTiebreak(index, 'b', $event)" />
-                </view>
-              </view>
             </view>
             <view class="row between">
               <wd-button size="small" variant="text" :disabled="scoreSets.length >= (t?.utr_certified ? 3 : 16)" @click="scoreSets.push({a:'',b:''})">添加一盘</wd-button>
@@ -1221,13 +1223,13 @@ async function saveTieRanking(group: number, teamIds: number[]) {
             :value="form.time"
             @change="form.time = $event.detail.value"
             ><view class="picker-field">{{ form.time }}</view></picker
-          ></template
+          ><text v-if="scheduleError" class="score-error" role="alert">{{ scheduleError }}</text></template
         >
         <text v-if="edit === 'result' && (!t?.utr_certified || selected?.status === 'completed')" class="field-label"
           >原因（修改结果时必填）</text
         ><wd-input v-if="edit === 'result' && (!t?.utr_certified || selected?.status === 'completed')" v-model="form.reason" />
         <view v-if="t?.utr_certified && edit === 'result'" class="muted small utr-tiebreak">
-          {{form.walkover || form.is_draw ? '本结果仅记录在 PlayNow。' : '保存后提交 UTR，并逐人确认赛果。'}}
+          {{form.walkover || form.is_draw ? '本结果仅记录在 PlayNow。' : '保存后可修改比分，确认无误后点击「比分提交UTR」。'}}
         </view><wd-button
           block
           :loading="busy"

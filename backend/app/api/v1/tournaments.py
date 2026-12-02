@@ -34,6 +34,7 @@ from app.schemas.tournament import (
     DrawCommand, DrawAdjustCommand,
     VersionCommand,
     ResultCommand,
+    UtrSubmitCommand,
     ScheduleCommand,
     TieCommand,
 )
@@ -1471,6 +1472,26 @@ async def record_result(
     return {"msg": "ok", "utr_sync": utr_sync} if utr_sync else {"msg": "ok"}
 
 
+@router.post("/{ident}/matches/{match_id}/utr-submit")
+async def submit_utr_result(
+    ident: int,
+    match_id: int,
+    req: UtrSubmitCommand,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    t = await life.locked_event(db, ident)
+    await admin(db, t, user)
+    d = await draw_for(db, t)
+    if not t.utr_certified or _v(t.status) == "cancelled" or not d or not d.published_at or d.version != req.expected_version:
+        raise HTTPException(409, "赛事或签表状态已变化，请刷新后重试")
+    m = await db.get(TournamentMatch, match_id)
+    if not m or m.draw_id != d.id or m.status != "completed" or m.is_draw or m.walkover:
+        raise HTTPException(409, "此场次没有可提交 UTR 的比分")
+    status = await utr_scores.submit_draft(db, t, m, req.draft_token)
+    return {"utr_sync": status}
+
+
 @router.post("/{ident}/matches/{match_id}/utr-retry")
 async def retry_utr_result(
     ident: int,
@@ -1536,22 +1557,24 @@ async def schedule_match(
     d, ms = await editable(db, t, req, user)
     cfg = life.config(t)
     m = next((m for m in ms if m.id == match_id), None)
-    end = req.start_time + timedelta(minutes=cfg.match_minutes)
-    if (
-        not m
-        or m.status != "pending"
-        or req.court not in cfg.courts
-        or req.start_time < t.start_time
-        or end > t.end_time
-    ):
-        raise HTTPException(422, "场地、时间或场次状态无效")
+    if not m or m.status != "pending":
+        raise HTTPException(422, "只有待进行的场次可以排场")
+    if req.court not in cfg.courts:
+        raise HTTPException(422, "请选择本赛事配置中的场地")
+    if not t.start_time <= req.start_time < t.end_time:
+        raise HTTPException(422, "开始时间须在赛事时间范围内")
+    planned_end = req.start_time + timedelta(minutes=cfg.match_minutes)
+    end = min(planned_end, t.end_time)
     ancestors = {}
 
     def potential(x):
         if x.id in ancestors:
             return ancestors[x.id]
-        ids = {v for v in (x.team_a_id, x.team_b_id) if v}
-        for source in (x.source_a_id, x.source_b_id):
+        ids = set()
+        for team, source in ((x.team_a_id, x.source_a_id), (x.team_b_id, x.source_b_id)):
+            if team:
+                ids.add(team)
+                continue
             parent = next((a for a in ms if a.id == source), None)
             if parent:
                 ids |= potential(parent)
@@ -1562,41 +1585,67 @@ async def schedule_match(
         parent = next((x for x in ms if x.id == parent_id), None)
         if (
             parent
-            and parent.status != "bye"
-            and (not parent.scheduled_end or parent.scheduled_end > req.start_time)
+            and parent.status == "pending"
+            and (not parent.scheduled_at or parent.scheduled_at >= req.start_time)
         ):
-            raise HTTPException(409, "必须安排在前置比赛结束之后")
-    limit = min(len(cfg.courts), cfg.max_parallel or len(cfg.courts))
-    intervals = [(req.start_time, 1), (end, -1)]
+            raise HTTPException(409, "请先安排前置比赛，并将本场开始时间排在其后")
+    shortened = {}
     for other in ms:
-        if other.id == m.id or not other.scheduled_at or other.status == "bye":
+        if other.id == m.id or not other.scheduled_at or other.status != "pending":
             continue
-        if other.scheduled_at < end and other.scheduled_end > req.start_time:
-            intervals += [
-                (max(req.start_time, other.scheduled_at), 1),
-                (min(end, other.scheduled_end), -1),
-            ]
-            if other.court == req.court or potential(m) & potential(other):
-                raise HTTPException(409, "场地或参赛者时间冲突")
-        if other.source_a_id == m.id or other.source_b_id == m.id:
-            if other.scheduled_at < end:
-                raise HTTPException(409, "不能晚于下游场次开始")
+        follows = m.id in (other.source_a_id, other.source_b_id)
+        if follows and other.scheduled_at <= req.start_time:
+            raise HTTPException(409, "本场开始时间须早于后续场次")
+        shares_resources = (follows or other.id in (m.source_a_id, m.source_b_id)
+                            or other.court == req.court or bool(potential(m) & potential(other)))
+        if not shares_resources:
+            continue
+        if other.scheduled_at == req.start_time:
+            raise HTTPException(409, "同一时间已有使用该场地或参赛者的场次")
+        if other.scheduled_at > req.start_time:
+            end = min(end, other.scheduled_at)
+        elif other.scheduled_end and other.scheduled_end > req.start_time:
+            shortened[other.id] = other
+    limit = min(len(cfg.courts), cfg.max_parallel or len(cfg.courts))
+    overlapping = [other for other in ms if other.id != m.id and other.id not in shortened
+                   and other.status == "pending" and other.scheduled_at and other.scheduled_end
+                   and other.scheduled_at < end and other.scheduled_end > req.start_time]
+    simultaneous = [other for other in overlapping if other.scheduled_at == req.start_time]
+    if len(simultaneous) >= limit:
+        raise HTTPException(409, "同一开始时间的场次数已达上限")
+    earlier = sorted((other for other in overlapping if other.scheduled_at < req.start_time),
+                     key=lambda other: (other.scheduled_end, other.id))
+    excess = len(earlier) + len(simultaneous) + 1 - limit
+    for other in earlier[:max(0, excess)]:
+        shortened[other.id] = other
+    intervals = [(req.start_time, 1), (end, -1)]
+    for other in overlapping:
+        if other.id in shortened:
+            continue
+        intervals += [
+            (max(req.start_time, other.scheduled_at), 1),
+            (min(end, other.scheduled_end), -1),
+        ]
     concurrent = 0
-    for _, change in sorted(intervals):
+    for at, change in sorted(intervals):
         concurrent += change
         if concurrent > limit:
-            raise HTTPException(409, "超过同时进行的场次数限制")
+            end = at
+            break
     m.court = req.court
     m.scheduled_at = req.start_time
     m.scheduled_end = end
+    for other in shortened.values():
+        other.scheduled_end = req.start_time
     life.audit(
         db,
         t,
         user,
         "match_scheduled",
-        {"match_id": m.id, "court": req.court, "time": req.start_time.isoformat()},
+        {"match_id": m.id, "court": req.court, "time": req.start_time.isoformat(),
+         "shortened_match_ids": sorted(shortened.keys() | ({m.id} if end < planned_end else set()))},
     )
-    return {"msg": "ok"}
+    return {"msg": "ok", "duration_adjusted": end < planned_end or bool(shortened)}
 
 
 @router.post("/{ident}/tie-order")

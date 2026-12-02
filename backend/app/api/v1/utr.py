@@ -208,12 +208,28 @@ async def registration_status(user: User = Depends(get_current_user), db: AsyncS
 @router.post("/registration/code")
 async def send_code(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     await limit(user.id, "send", 3)
-    signup, client, email = await accounts.pending_client(db, user.id)
+    signup, client, email = await accounts.pending_client(db, user.id, timeout=5)
     if accounts.remaining(signup.resend_at):
         client.close()
         return accounts.signup_status({"outcome": "tooSoon", "sent": False}, signup)
     send = UTR.resend_registration_code if signup.resend_at else UTR.send_registration_code
-    result = await accounts.upstream(client, lambda utr: _wait_for_code(utr, send))
+    if not signup.login_credentials:
+        result = await accounts.upstream(client, lambda utr: _wait_for_code(utr, send))
+    else:
+        try:
+            result = await accounts.upstream(client, send)
+        except HTTPException as exc:
+            if not isinstance(exc.__context__, UTRAuthError):
+                raise
+            result = {"outcome": "verification_not_ready"}
+        if result["outcome"] == "verification_not_ready":
+            client = accounts.restore_signup_login(signup.login_credentials, email)
+
+            def resume_and_send(utr):
+                utr.login(force=True)
+                return _wait_for_code(utr, send)
+
+            result = await accounts.upstream(client, resume_and_send)
     accounts.save_signup(signup, client, email, result)
     return accounts.signup_status(result, signup)
 

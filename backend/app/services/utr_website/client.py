@@ -106,6 +106,10 @@ def _score_payload(
     for i, (a, b) in enumerate(sets, start=1):
         if type(a) is not int or type(b) is not int or min(a, b) < 0 or a == b:
             raise ValueError(f"第 {i} 盘必须提供两个不同的非负整数")
+        if {a, b} == {3, 4}:
+            raise ValueError(f"第 {i} 盘不能以 4:3 或 3:4 结束。四局制打到 3:3 后不能仅领先一局完赛。")
+        if {a, b} == {5, 6}:
+            raise ValueError(f"第 {i} 盘不能以 6:5 结束。5:5 后须领先两局，6:6 时进入抢七。")
         won += a > b
         payload[f"winnerSet{i}"] = str(a)
         payload[f"loserSet{i}"] = str(b)

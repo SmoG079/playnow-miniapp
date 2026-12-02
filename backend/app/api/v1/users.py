@@ -12,7 +12,7 @@ from app.api.deps import get_current_user, _v
 from app.models.models import (
     User, UserUtrRecord, UtrConnection, ClubMember, Notification, BookingOrder, Venue, Club,
     VenueTimeSlot, OrderStatus, MatchPost, MatchRegistration, Tournament, TournamentRegistration,
-    TournamentDraw, TournamentMatch, TournamentTeam, TournamentTeamMember,
+    TournamentDraw, TournamentMatch, TournamentTeam, TournamentTeamMember, UtrScoreJob,
 )
 from app.schemas.schemas import (
     UserMeResponse, UserUpdate, PaginatedResponse, NotificationBrief,
@@ -103,18 +103,19 @@ async def my_utr_matches(
     match, draw, team, member = TournamentMatch, TournamentDraw, TournamentTeam, TournamentTeamMember
     played_at = func.coalesce(match.scheduled_at, Tournament.start_time)
     query = (
-        select(match, Tournament.id, Tournament.title, played_at, member.team_id)
+        select(match, Tournament.id, Tournament.title, played_at, member.team_id, UtrScoreJob.result)
         .join(draw, draw.id == match.draw_id)
         .join(Tournament, Tournament.id == draw.tournament_id)
         .join(member, and_(member.draw_id == draw.id,
                           or_(member.team_id == match.team_a_id, member.team_id == match.team_b_id)))
+        .outerjoin(UtrScoreJob, and_(UtrScoreJob.match_id == match.id, UtrScoreJob.status == "confirmed"))
         .where(member.user_id == current_user.id, Tournament.utr_certified.is_(True),
                draw.published_at.is_not(None), match.status == "completed")
     )
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = (await db.execute(query.order_by(played_at.desc(), match.id.desc())
                              .offset((page - 1) * page_size).limit(page_size))).all()
-    opponent_ids = {m.team_b_id if m.team_a_id == my_team else m.team_a_id for m, *_, my_team in rows}
+    opponent_ids = {m.team_b_id if m.team_a_id == my_team else m.team_a_id for m, _, _, _, my_team, _ in rows}
     opponent_rows = []
     if opponent_ids:
         opponent_rows = (await db.execute(
@@ -135,16 +136,18 @@ async def my_utr_matches(
     for team_id, team_name, user_id, nickname, _, name in opponent_rows:
         opponents.setdefault(team_id, []).append(name or filled.get(user_id) or nickname or team_name)
     items = []
-    for result, tournament_id, title, date, my_team in rows:
+    for result, tournament_id, title, date, my_team, utr_result in rows:
         is_team_a = result.team_a_id == my_team
         opponent_id = result.team_b_id if is_team_a else result.team_a_id
         score = result.score
         if score and not is_team_a:
             score = " ".join(":".join(reversed(pair.split(":"))) for pair in score.split())
         outcome = "draw" if result.is_draw else "win" if result.winner_id == my_team else "loss"
+        utr_result_id = (utr_result or {}).get("result_id")
         items.append(dict(id=result.id, tournament_id=tournament_id, tournament_title=title,
                           played_at=date, opponents=opponents.get(opponent_id, []),
-                          score=score, outcome=outcome, walkover=result.walkover))
+                          score=score, outcome=outcome, walkover=result.walkover,
+                          utr_result_id=str(utr_result_id) if utr_result_id is not None else None))
     return UtrMatchHistoryResponse(items=items, total=total, page=page, page_size=page_size,
                                    player_name=(own.player_name if own else None) or filled.get(current_user.id))
 

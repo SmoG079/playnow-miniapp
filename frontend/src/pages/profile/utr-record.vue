@@ -167,6 +167,7 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
               <view class="utr-match-info">
                 <text class="utr-match-opponent">{{ match.opponents.join(' / ') || '对手资料缺失' }}</text>
                 <text class="utr-match-meta">{{ localTime(match.played_at).slice(0, 10) }} · {{ match.tournament_title }}</text>
+                <text v-if="match.utr_result_id" class="utr-match-meta" user-select>UTR 赛果 ID {{ match.utr_result_id }}</text>
               </view>
               <view class="utr-match-result">
                 <text class="utr-match-score">{{ match.walkover ? '弃权' : match.score || '—' }}</text>

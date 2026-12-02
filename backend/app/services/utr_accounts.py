@@ -89,6 +89,16 @@ def encrypt_login(email: str, password: str) -> bytes:
     return cipher().encrypt(json.dumps({"email": email, "password": password}).encode())
 
 
+def restore_signup_login(credentials: bytes, email: str) -> UTR:
+    try:
+        secret = json.loads(cipher().decrypt(credentials))
+        if secret["email"].casefold() != email.casefold() or not secret["password"]:
+            raise ValueError("注册凭据不匹配")
+        return UTR(email=email, password=secret["password"], timeout=5)
+    except (InvalidToken, KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(409, "注册会话无法恢复，请使用原 UTR 邮箱重新登录") from None
+
+
 async def renew_connection(connection) -> bool:
     """Renew a locked binding and verify the login still owns the same profile."""
     if not connection or not connection.login_credentials:
@@ -220,14 +230,14 @@ def signup_status(status, row):
             "resend_in_seconds": remaining(row.resend_at)}
 
 
-async def pending_client(db, user_id):
+async def pending_client(db, user_id, *, timeout=15):
     await lock_user(db, user_id)
     signup = await db.get(UtrSignup, user_id, with_for_update=True)
     if not signup or signup.expires_at <= now():
         raise HTTPException(409, "注册会话已过期，请使用原 UTR 邮箱重新登录")
     try:
         payload = json.loads(cipher().decrypt(signup.session))
-        client = UTR(email=payload["email"], cookies=base64.b64decode(payload["cookies"]))
+        client = UTR(email=payload["email"], cookies=base64.b64decode(payload["cookies"]), timeout=timeout)
     except (InvalidToken, ValueError, KeyError):
         raise HTTPException(409, "注册会话已失效，请重新登录") from None
     code_seconds = remaining(signup.code_expires_at)

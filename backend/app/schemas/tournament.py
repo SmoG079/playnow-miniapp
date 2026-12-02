@@ -195,6 +195,10 @@ class ResultCommand(VersionCommand):
     reason: str = Field("", max_length=256)
 
 
+class UtrSubmitCommand(VersionCommand):
+    draft_token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ScheduleCommand(VersionCommand):
     court: str
     start_time: datetime

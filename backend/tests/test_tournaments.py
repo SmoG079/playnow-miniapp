@@ -550,6 +550,13 @@ async def test_schedule_conflict_and_downstream_reset(db):
             admin,
             db,
         )
+    last_semi = max((m for m in ms if m["round_no"] == 1), key=lambda m: m["scheduled_at"])
+    final = next(m for m in ms if m["round_no"] == 2)
+    final_start = last_semi["scheduled_at"] + timedelta(minutes=5)
+    command = ScheduleCommand(expected_version=1, court=last_semi["court"], start_time=final_start)
+    assert (await api.schedule_match(tid, final["id"], command, admin, db))["duration_adjusted"]
+    with pytest.raises(HTTPException, match="前置比赛"):
+        await api.schedule_match(tid, final["id"], command.model_copy(update={"start_time":last_semi["scheduled_at"]}), admin, db)
     for m in ms:
         fresh = next(
             x
@@ -589,6 +596,30 @@ async def test_schedule_conflict_and_downstream_reset(db):
         if x["id"] == ms[-1]["id"]
     )
     assert final["team_a_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_manual_schedule_allows_short_intervals_and_rejects_same_start(db):
+    cfg = TournamentConfig(format="round_robin", match_minutes=45)
+    tid, admin = await event(db, 3, cfg)
+    for uid in range(2, 5):
+        await register(db, tid, uid)
+    await api.close_registration(tid, admin, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="manual-short-interval", publish=True), admin, db)
+    first, second, _ = (await api.get_tournament(tid, admin, db))["matches"]
+    start = first["scheduled_at"]
+    court = first["court"]
+    second_start = start + timedelta(minutes=5)
+    command = ScheduleCommand(expected_version=1, court=court, start_time=second_start)
+    assert (await api.schedule_match(tid, second["id"], command, admin, db))["duration_adjusted"]
+    rows = (await api.get_tournament(tid, admin, db))["matches"]
+    assert rows[0]["scheduled_end"] == rows[1]["scheduled_at"] == second_start
+    with pytest.raises(HTTPException, match="同一时间"):
+        await api.schedule_match(tid, second["id"], command.model_copy(update={"start_time":start}), admin, db)
+    earlier = start + timedelta(minutes=2)
+    assert (await api.schedule_match(tid, first["id"], command.model_copy(update={"start_time":earlier}), admin, db))["duration_adjusted"]
+    first = (await api.get_tournament(tid, admin, db))["matches"][0]
+    assert first["scheduled_at"] == earlier and first["scheduled_end"] == second_start
 
 
 @pytest.mark.asyncio

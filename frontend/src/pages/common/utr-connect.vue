@@ -88,7 +88,7 @@ const statusText: Record<string,string> = {
   rate_limited:"UTR 操作过于频繁，请稍后重试。",
   outcome_unknown:"UTR 未确认这次操作。请先查看邮箱，再在当前页面重试。",
   verification_not_ready:"邮箱尚未验证，UTR 暂未开放发送验证码。请稍后点击「发送验证码」重试。",
-  verification_wait_timeout:"UTR 官网网络异常，请稍后点击「发送验证码」重试。",
+  verification_wait_timeout:"UTR 尚未就绪，请稍后点击「发送验证码」重试。",
   official_step_required:"UTR 暂时未返回可继续的注册步骤，请稍后重试。",
   not_advanced:"UTR 尚未进入下一步，请稍后再次点击「完成注册并绑定」。",
 };
@@ -123,15 +123,10 @@ async function act(action:() => Promise<void>) {
 }
 async function sendCode() {
   codeNotice.value = "正在等待 UTR 发送验证码…";
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timeout = setTimeout(() => { codeNotice.value = "正在确认验证码是否已发送…"; }, 10000);
   let result: UtrProgress;
   try {
-    result = await Promise.race([
-      utrCommand("registration/code"),
-      new Promise<UtrProgress>(resolve => {
-        timeout = setTimeout(() => resolve({ bound:false, outcome:"verification_wait_timeout" }), 10000);
-      }),
-    ]);
+    result = await utrCommand("registration/code");
   } finally {
     clearTimeout(timeout);
     codeNotice.value = "";

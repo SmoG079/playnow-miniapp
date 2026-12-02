@@ -16,7 +16,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token
 from app.models.models import Notification, Tournament, TournamentRegistration, TournamentTeamMember, User, UtrConnection, UtrScoreJob, UtrSignup
-from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
+from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, UtrSubmitCommand, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
 from app.services.utr_website.client import UTR, UTRHTTPError, _score_payload
@@ -29,6 +29,21 @@ def enable_utr(monkeypatch):
     monkeypatch.setattr(settings, "UTR_ENABLED", True)
     monkeypatch.setattr(settings, "UTR_REPORT_SESSION", SecretStr("test-provider-session"))
     monkeypatch.setattr(settings, "UTR_SESSION_KEY", SecretStr(Fernet.generate_key().decode()))
+
+
+@pytest.mark.parametrize(("score", "message"), [
+    ([(6, 5)], "5:5 后须领先两局"), ([(6, 4), (5, 6), (7, 5)], "5:5 后须领先两局"),
+    ([(4, 3)], "3:3 后不能仅领先一局"), ([(6, 4), (3, 4), (7, 5)], "3:3 后不能仅领先一局"),
+])
+def test_utr_rejects_an_unfinished_set(score, message):
+    with pytest.raises(ValueError, match=message):
+        _score_payload("2026-12-02T07:00:00Z", "S", {"winner1": 100, "loser1": 200}, score, False, None)
+
+
+@pytest.mark.parametrize("score", [(4, 0), (4, 1), (4, 2), (7, 5)])
+def test_utr_allows_two_game_margin(score):
+    payload = _score_payload("2026-12-02T07:00:00Z", "S", {"winner1": 100, "loser1": 200}, [score], False, None)
+    assert (payload["winnerSet1"], payload["loserSet1"]) == tuple(map(str, score))
 
 
 def test_reporting_recovers_a_new_receipt_with_a_changed_upstream_date(monkeypatch):
@@ -86,6 +101,23 @@ async def test_participant_reports_once_then_opponent_accepts_automatically(db, 
     await tournaments.record_result(tid, match["id"], ResultCommand(expected_version=1, winner_id=match["team_a_id"], score="4:2"), owner, db)
     await db.commit()
     job = await db.get(UtrScoreJob, match["id"])
+    assert job.status == "draft" and not await utr_scores.process_next(db)
+    initial_token = utr_scores.draft_token(job)
+    req = ResultCommand(expected_version=1, winner_id=match["team_a_id"], score="4:1", reason="纠正比分")
+    await tournaments.record_result(tid, match["id"], req, owner, db)
+    with pytest.raises(HTTPException, match="比分已变化"):
+        await tournaments.submit_utr_result(tid, match["id"], UtrSubmitCommand(expected_version=1, draft_token=initial_token), owner, db)
+    await tournaments.reset_result(tid, match["id"], req, owner, db)
+    assert not await utr_scores.process_next(db)
+    await tournaments.record_result(tid, match["id"], req.model_copy(update={"score":"4:2"}), owner, db)
+    await db.flush()
+    job = await db.get(UtrScoreJob, match["id"])
+    submit = UtrSubmitCommand(expected_version=1, draft_token=utr_scores.draft_token(job))
+    assert await tournaments.submit_utr_result(tid, match["id"], submit, owner, db) == {"utr_sync":"queued"}
+    assert await tournaments.submit_utr_result(tid, match["id"], submit, owner, db) == {"utr_sync":"queued"}
+    with pytest.raises(HTTPException, match="已开始"):
+        await tournaments.reset_result(tid, match["id"], req, owner, db)
+    await db.commit()
     winner = int(job.participants["winner1"]["player_id"])
     loser = int(job.participants["loser1"]["player_id"])
     post_calls = []
@@ -156,9 +188,8 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
     await draw_at_cutoff(tid, DrawCommand(idempotency_key="utr-doubles", expected_version=0), organizer, db)
     await tournaments.publish_draw(tid, VersionCommand(expected_version=1), organizer, db)
     match, = (await tournaments.get_tournament(tid, organizer, db))["matches"]
-    req = ResultCommand(expected_version=1, winner_id=match["team_b_id"], score="4:6 6:7",
-                        utr_tiebreaks={2:5})
-    assert (await tournaments.record_result(tid, match["id"], req, organizer, db))["utr_sync"] == "queued"
+    req = ResultCommand(expected_version=1, winner_id=match["team_b_id"], score="4:6 6:7")
+    assert (await tournaments.record_result(tid, match["id"], req, organizer, db))["utr_sync"] == "draft"
     await db.commit()
 
     app = FastAPI()
@@ -196,6 +227,7 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
             assert result["opponents"] == [f"PLAYER {player.user_id}" for player in players
                                             if player.team_id == match[other_side]]
             assert (result["outcome"], result["score"]) == (outcome, score)
+            assert result["utr_result_id"] is None
             assert data["player_name"] == f"PLAYER {owner}"
             if own_side == "team_a_id":
                 assert sorted(lookups) == sorted((int(owner) + 100, int(opponent) + 100))
@@ -216,7 +248,8 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
         calls.append((previous, slot))
         assert cookies
         assert payload["_report"]["existing"] == [899]
-        assert (payload["winnerSet1"], payload["loserSet1"], payload["tiebreakerSet2"]) == ("6", "4", "5")
+        assert (payload["winnerSet1"], payload["loserSet1"], payload["winnerSet2"], payload["loserSet2"]) == ("6", "4", "7", "6")
+        assert "tiebreakerSet2" not in payload
         if previous == "queued":
             return None  # Lost receipt. The next operation can only reconcile.
         if previous == "report_unknown":
@@ -233,6 +266,10 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
 
     monkeypatch.setattr(utr_scores, "score_snapshot", score_snapshot)
     monkeypatch.setattr(utr_scores, "deliver", deliver)
+    assert not await utr_scores.process_next(db)
+    draft = await db.get(UtrScoreJob, match["id"])
+    await tournaments.submit_utr_result(tid, match["id"], UtrSubmitCommand(expected_version=1, draft_token=utr_scores.draft_token(draft)), organizer, db)
+    await db.commit()
     assert await utr_scores.process_next(db)
     job = await db.get(UtrScoreJob, match["id"])
     assert job.status == "report_unknown"
@@ -258,6 +295,9 @@ async def test_certified_doubles_require_binding_and_confirm_each_player_once(db
     detail = await tournaments.get_tournament(tid, organizer, db)
     assert detail["matches"][0]["utr_sync"] == {"status":"confirmed", "confirmed":4, "players":4}
     assert detail["matches"][0]["score"] == req.score
+    player = await db.get(User, "2")
+    history = await users.my_utr_matches(1, 10, player, db)
+    assert history.items[0]["utr_result_id"] == "900"
     alerts = (await db.scalars(select(Notification).where(Notification.title.like("UTR %")))).all()
     assert len(alerts) == 2
     assert all(alert.user_id == organizer.id and alert.ref_id == tid for alert in alerts)
@@ -568,13 +608,16 @@ async def test_utr_code_already_sent_does_not_require_a_local_validation_timer(d
 
 
 @pytest.mark.asyncio
-async def test_registration_cooldown_survives_request_boundaries(db, enable_utr, monkeypatch):
+@pytest.mark.parametrize("stale_session", [False, True])
+async def test_registration_cooldown_survives_request_boundaries(db, enable_utr, monkeypatch, stale_session):
     calls = []
 
     class FakeClient:
         player_name = None
-        def __init__(self, email=None, password=None, cookies=None):
+        def __init__(self, email=None, password=None, cookies=None, **kwargs):
             self.email = email
+            self.password = password
+            self.cookies = cookies
             self.clock = (0, 0)
 
         def __enter__(self):
@@ -590,6 +633,8 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
             return {"state":"email_verification_required"}
 
         def export_cookies(self):
+            if "login" in calls:
+                return b"updated-session"
             return b"mock-cookie-contents"
 
         def session_status(self):
@@ -608,8 +653,14 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
             self.clock = (code, cooldown)
 
         def send_registration_code(self):
+            if stale_session and self.cookies == b"mock-cookie-contents":
+                return {"sent":False, "outcome":"verification_not_ready"}
             calls.append("email-sent")
             return {"sent":True, "outcome":"sent", "resend_in_seconds":65}
+
+        def login(self, *, force):
+            assert force and self.email == "tester@example.com" and self.password == "FakePassword42"
+            calls.append("login")
 
         def resend_registration_code(self):
             if self.clock[1]:
@@ -655,7 +706,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
         sent = (await client.post("/utr/registration/code")).json()
         assert sent["sent"] and 0 < sent["code_remaining_seconds"] <= 60
         denied = (await client.post("/utr/registration/code")).json()
-        assert denied["outcome"] == "tooSoon" and calls == ["email-sent"]
+        assert denied["outcome"] == "tooSoon" and calls == (["login"] if stale_session else []) + ["email-sent"]
         checked = (await client.post("/utr/registration/verify", json={"code":"012345"})).json()
         assert checked["verified"] and checked["code_remaining_seconds"] == 0
         region = ["上海市", "市辖区"]

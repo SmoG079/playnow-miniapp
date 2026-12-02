@@ -1,5 +1,7 @@
 """Transactional score queue and serial confirmation with verified UTR receipts."""
 from datetime import timedelta, timezone
+from hashlib import sha256
+import json
 from uuid import uuid4
 
 from cryptography.fernet import InvalidToken
@@ -52,9 +54,28 @@ async def registration_player_id(db, user_id):
 
 async def score_edit_guard(db, match_id):
     job = await db.get(UtrScoreJob, match_id, with_for_update=True)
-    if job and job.status != "queued":
+    if job and job.status != "draft":
         raise HTTPException(409, "UTR 已开始处理此比分，请先核对外部赛果")
     return job
+
+
+def draft_token(job):
+    score = {key: value for key, value in job.payload.items() if not key.startswith("_")}
+    return sha256(json.dumps(score, sort_keys=True).encode()).hexdigest()
+
+
+async def submit_draft(db, event, match, token):
+    job = await db.get(UtrScoreJob, match.id, with_for_update=True)
+    if job is None or draft_token(job) != token:
+        raise HTTPException(409, "比分已变化，请刷新核对后再提交")
+    if job.status != "draft":
+        return job.status
+    job.status = "queued"
+    job.updated_at = accounts.now()
+    if not accounts.available():
+        await utr_alerts.notify(db, "比分提交", "UTR 报分配置暂不可用",
+                                tournament_id=event.id, match_id=match.id)
+    return job.status
 
 
 async def prepare_score(db, event, draw, match, req, score):
@@ -94,9 +115,6 @@ async def prepare_score(db, event, draw, match, req, score):
     sets = [tuple(map(int, s.split(":"))) for s in score.split()]
     if req.winner_id != match.team_a_id:
         sets = [(b, a) for a, b in sets]
-    required = {i for i, scores in enumerate(sets, 1) if set(scores) == {6, 7}}
-    if required != req.utr_tiebreaks.keys():
-        raise HTTPException(422, "请填写每个 7:6 盘的抢七负方分数")
     when = match.scheduled_at or accounts.now()
     if when > accounts.now():
         when = accounts.now()
@@ -109,14 +127,11 @@ async def prepare_score(db, event, draw, match, req, score):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     if job is None:
-        job = UtrScoreJob(match_id=match.id, status="queued")
+        job = UtrScoreJob(match_id=match.id, status="draft")
         db.add(job)
     job.payload, job.participants = payload, participants
     job.updated_at = accounts.now()
-    if not accounts.available():
-        await utr_alerts.notify(db, "比分提交", "UTR 报分配置暂不可用",
-                                tournament_id=event.id, match_id=match.id)
-    return "queued"
+    return "draft"
 
 
 async def statuses(db, matches):
@@ -127,6 +142,7 @@ async def statuses(db, matches):
         "status": job.status,
         "confirmed": sum(state == "accepted" for state in (job.result or {}).get("statuses", {}).values()),
         "players": len(job.participants),
+        **({"draft_token": draft_token(job)} if job.status == "draft" else {}),
     } for job in jobs}
 
 
