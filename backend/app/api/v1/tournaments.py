@@ -633,7 +633,7 @@ async def get_tournament(
             pass
     data["can_adjust_draw"] = bool(permitted and d and d.version == t.draw_version and
         t.roster_frozen and _v(t.status) not in ("cancelled", "finished") and not adjustment.played(data["matches"]))
-    data["draw_positions"] = d.snapshot["positions"] if d else []
+    data["draw_positions"] = adjustment.draw_positions(d.snapshot, data["teams"], data["matches"]) if d else []
     data["draw_block_reason"] = ""
     if manage and t.config and (not d or d.stage == "initial"):
         try:
@@ -1727,7 +1727,7 @@ async def adjust_draw(ident: int, req: DrawAdjustCommand,
     teams = await teams_for(db, d)
     knockout = any(m["kind"] == "knockout" for m in rows)
     try:
-        positions = adjustment.validate_positions(d.snapshot["positions"],
+        positions = adjustment.validate_positions(adjustment.draw_positions(d.snapshot, teams, rows),
             [p.model_dump() for p in req.positions], knockout)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -1745,8 +1745,7 @@ async def adjust_draw(ident: int, req: DrawAdjustCommand,
         mapping[team["id"]]=clone.id
         for uid in team["user_ids"]:
             db.add(TournamentTeamMember(draw_id=new.id,team_id=clone.id,user_id=uid))
-    snapshot["positions"]=[dict(s,team_id=mapping.get(s["team_id"])) for s in positions]
-    new.snapshot=dict(snapshot)
+    new.snapshot = dict(snapshot, positions=[dict(s, team_id=mapping.get(s["team_id"])) for s in positions])
     rebuilt=adjustment.rebuild(rows, positions, mapping, knockout)
     cfg=life.config(t)
     # Keep the current stage's starting point, including completed prior stages.

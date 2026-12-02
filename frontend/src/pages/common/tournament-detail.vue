@@ -25,6 +25,7 @@ import AppShell from "../../components/AppShell.vue";
 import ClubJoinCard from "../../components/ClubJoinCard.vue";
 import ContactActions from "../../components/ContactActions.vue";
 import TournamentDrawEditor from "../../components/TournamentDrawEditor.vue";
+import TournamentTieRanking from "../../components/TournamentTieRanking.vue";
 import TournamentBracket from "../../components/TournamentBracket.vue";
 import TournamentSchedulePreview from "../../components/TournamentSchedulePreview.vue";
 import {
@@ -58,10 +59,8 @@ const s = useSession(),
   error = ref(""),
   invite = ref(""),
   popup = ref(false),
-  edit = ref<"result" | "schedule" | "tie">("result"),
+  edit = ref<"result" | "schedule">("result"),
   selected = ref<Match | null>(null),
-  historyVersion = ref(0),
-  history = ref<any>(null),
   mineOnly = ref(false);
 const registrationPaymentNotice = computed(() =>
   registrationNotice(t.value?.entry_fee, t.value?.payment_method || "online"),
@@ -136,8 +135,6 @@ const form = reactive({
   court: "",
   date: "",
   time: "",
-  group: "1",
-  order: "",
 });
 const scoreSets = ref([{ a: "", b: "" }]);
 const scoreError = ref("");
@@ -200,22 +197,40 @@ const stateNames: Record<string, string> = {
   abnormal: "退款异常",
   closed: "退款关闭",
 };
-const viewData = computed(() => history.value || t.value);
-const overallRanks = computed<Tournament["rankings"]>(() => viewData.value?.overall_rankings || []);
+const overallRanks = computed<Tournament["rankings"]>(() => t.value?.overall_rankings || []);
+const rankingGroups = computed(() => {
+  const event = t.value;
+  if (!event) return [];
+  const groups = new Map<number, (Tournament["rankings"][number] & { teamName: string })[]>();
+  for (const row of event.rankings || []) {
+    const group = groups.get(row.group_no) || [];
+    group.push({ ...row, teamName: teamName(event.teams, row.team_id, event.registrations) });
+    groups.set(row.group_no, group);
+  }
+  return [...groups].map(([number, rows]) => ({ number, rows,
+    key: JSON.stringify([event.draw_version, ...rows.map(({ team_id, points, tie_unresolved }) => [team_id, points, tie_unresolved])]),
+    needsConfirmation: rows.some(row => row.tie_unresolved) &&
+      event.matches.filter(match => match.group_no === number).every(match => match.status === "completed"),
+  }));
+});
+const tieGroup = ref<number>();
+const canConfirmTies = computed(() => Boolean(t.value?.can_manage && t.value.draw_published &&
+  !["finished", "cancelled"].includes(t.value.status)));
+const firstTieGroup = computed(() => rankingGroups.value.find(group => group.needsConfirmation));
 function placeLabel(rank: number | null) {
   const label = rank === 1 ? "冠军" : rank === 2 ? "亚军" : rank === 3 ? "季军" : `第 ${rank} 名`;
   return overallRanks.value.filter(row => row.rank === rank).length > 1 ? "并列" + label : label;
 }
 const shownMatches = computed(() => {
-  const ms: Match[] = viewData.value?.matches?.length
-    ? viewData.value.matches
+  const ms: Match[] = t.value?.matches?.length
+    ? t.value.matches
     : t.value?.participant_preview?.matches || [];
   return mineOnly.value
     ? ms.filter((m) =>
         [m.team_a_id, m.team_b_id].some((i) =>
-          viewData.value?.teams
-            .find((x: any) => x.id === i)
-            ?.user_ids?.includes(s.user?.id),
+          t.value?.teams
+            .find(team => team.id === i)
+            ?.user_ids?.some(userId => userId === s.user?.id),
         ),
       )
     : ms;
@@ -347,8 +362,8 @@ onShareTimeline(() => {
 });
 function name(ident?: number | null) {
   return teamName(
-    viewData.value?.teams?.length
-      ? viewData.value.teams
+    t.value?.teams?.length
+      ? t.value.teams
       : t.value?.participant_preview?.teams || [],
     ident,
     t.value?.registrations || [],
@@ -572,17 +587,7 @@ function openEdit(m: Match, mode: "result" | "schedule") {
   popup.value = true;
 }
 async function submitEdit() {
-  if (edit.value === "tie")
-    await run("tie-order", {
-      expected_version: t.value?.draw_version,
-      group_no: Number(form.group),
-      team_ids: form.order
-        .split(/[,，\s]+/)
-        .filter(Boolean)
-        .map(Number),
-      reason: form.reason,
-    });
-  else if (edit.value === "result") {
+  if (edit.value === "result") {
     scoreError.value = "";
     if (!form.walkover && scoreSets.value.some(set => !/^[0-9]{1,3}$/.test(set.a) || !/^[0-9]{1,3}$/.test(set.b))) {
       scoreError.value = "请填写每盘双方的数字比分";
@@ -689,17 +694,25 @@ async function finish() {
   if (await confirm("确认所有比赛已完成并结束赛事？"))
     await run("finish", { expected_version: t.value?.draw_version });
 }
-async function selectHistory(v: number) {
-  historyVersion.value = v;
-  if (v === t.value?.draw_version) history.value = null;
-  else history.value = await request(`/tournaments/${id.value}/draws/${v}`);
+async function openTieRanking(group: number) {
+  tieGroup.value = group;
+  tab.value = "ranking";
+  await nextTick();
+  uni.pageScrollTo({ selector: "#tournament-rankings", duration: 220 });
 }
-function tie() {
-  edit.value = "tie";
-  form.reason = "";
-  form.order = "";
-  form.group = "1";
-  popup.value = true;
+async function saveTieRanking(group: number, teamIds: number[]) {
+  try {
+    await run("tie-order", {
+      expected_version: t.value?.draw_version,
+      group_no: group,
+      team_ids: teamIds,
+      reason: "管理员确认同分排名",
+    });
+    tieGroup.value = undefined;
+    uni.showToast({ title: "排名已确认", icon: "success" });
+  } catch (error) {
+    uni.showModal({ title: "无法确认排名", content: error instanceof Error ? error.message : "请刷新赛事后重试", showCancel: false });
+  }
 }
 </script>
 <template>
@@ -826,30 +839,19 @@ function tie() {
               ><text class="muted">{{
                 t.draw_published ? "正式签表" : "待发布；管理员看到的为抽签草稿"
               }}</text
-              ><wd-button v-if="t.can_adjust_draw && !adjustingDraw && !history" variant="plain" :disabled="busy" @click="adjustingDraw=true">调整对位</wd-button>
+              ><wd-button v-if="t.can_adjust_draw && !adjustingDraw" variant="plain" :disabled="busy" @click="adjustingDraw=true">调整对位</wd-button>
               <TournamentDrawEditor v-if="adjustingDraw" :tournament="t" :busy="busy" @cancel="adjustingDraw=false" @save="saveDrawAdjustment" />
-              <view class="choices"
-                ><wd-button
-                  v-for="h in t.history"
-                  :key="h.version"
-                  size="small"
-                  variant="plain"
-                  @click="selectHistory(h.version)"
-                  >{{ h.stage === "knockout" ? "淘汰阶段" : "初始阶段" }} v{{
-                    h.version
-                  }}</wd-button
-                ></view
-              ><TournamentBracket
+              <TournamentBracket
                 :teams="
-                  viewData?.teams?.length
-                    ? viewData.teams
+                  t.teams?.length
+                    ? t.teams
                     : t.participant_preview?.teams ||
                       t.bracket_preview?.teams ||
                       []
                 "
                 :matches="
-                  viewData?.matches?.length
-                    ? viewData.matches
+                  t.matches?.length
+                    ? t.matches
                     : t.participant_preview?.matches ||
                       t.bracket_preview?.matches ||
                       []
@@ -858,27 +860,33 @@ function tie() {
                 :my-user-id="s.user?.id" /></view
           ></wd-tab>
           <wd-tab title="排名" name="ranking"
-            ><view class="pane"
+            ><view id="tournament-rankings" class="pane"
               ><view v-if="overallRanks.length" class="overall-ranking">
                 <text class="section-title">总排名</text>
                 <view v-for="r in overallRanks" :key="r.team_id" class="placing">
                   <text class="placing-rank">{{ placeLabel(r.rank) }}</text>
                   <text class="placing-name">{{ name(r.team_id) }}</text>
                 </view>
-              </view><template v-else><text v-if="!viewData?.rankings?.length" class="muted"
-                >比赛开始后生成排名</text
-              ><view
-                v-for="r in viewData?.rankings || []"
-                :key="r.team_id"
-                class="list-card"
-                ><text
-                  >第 {{ r.group_no }} 组 · {{ r.rank || "待定" }}名 ·
-                  {{ name(r.team_id) }}</text
-                ><text class="muted"
-                  >{{ r.points != null ? "积分 " + r.points : "" }}
-                  {{ r.tie_unresolved ? "同分顺序待管理员确认" : "" }}</text
-                ></view
-              ></template></view
+              </view>
+              <template v-else>
+                <text v-if="!rankingGroups.length" class="muted">比赛开始后生成排名</text>
+                <template v-for="group in rankingGroups" :key="group.number">
+                  <TournamentTieRanking v-if="canConfirmTies && group.needsConfirmation && tieGroup === group.number"
+                    :key="group.key" :rows="group.rows" :busy="busy"
+                    @cancel="tieGroup=undefined" @save="saveTieRanking(group.number, $event)" />
+                  <view v-else class="list-card">
+                    <text class="section-title">第 {{ group.number }} 组</text>
+                    <view v-for="r in group.rows" :key="r.team_id" class="placing group-placing">
+                      <text class="placing-rank">{{ r.rank ? `第 ${r.rank} 名` : "待定" }}</text>
+                      <text class="placing-name">{{ r.teamName }}</text>
+                      <text v-if="r.points != null" class="muted">{{ r.points }} 分</text>
+                    </view>
+                    <wd-button v-if="canConfirmTies && group.needsConfirmation" size="small" variant="plain"
+                      :disabled="busy" @click="openTieRanking(group.number)">确认同分排名</wd-button>
+                    <text v-else-if="group.needsConfirmation" class="muted">同分顺序待管理员确认</text>
+                  </view>
+                </template>
+              </template></view
             ></wd-tab
           ></wd-tabs
         >
@@ -1012,7 +1020,7 @@ function tie() {
               :disabled="!!drawBlockReason(t)"
               custom-class="draw-draft-button"
               @click="draw()"
-              >{{ t.draw_version ? "重新抽签" : "生成抽签草稿" }}</wd-button
+              >{{ t.draw_version ? "重新抽签" : "抽签" }}</wd-button
             ><wd-button
               v-if="t.draw_version && !t.draw_published"
               size="small"
@@ -1030,10 +1038,10 @@ function tie() {
               @click="draw('knockout')"
               >生成晋级淘汰签表</wd-button
             ><wd-button
-              v-if="cfg?.format !== 'knockout' && t.draw_version"
+              v-if="canConfirmTies && firstTieGroup"
               size="small"
               variant="plain"
-              @click="tie"
+              @click="openTieRanking(firstTieGroup.number)"
               >确认同分排名</wd-button
             ><wd-button
               v-if="t.draw_version && t.status !== 'finished'"
@@ -1162,9 +1170,7 @@ function tie() {
         <text class="section-title">{{
           edit === "result"
             ? "录入比赛结果"
-            : edit === "schedule"
-              ? "安排场地与时间"
-              : "确认同分顺序"
+            : "安排场地与时间"
         }}</text>
         <template v-if="edit === 'result'"
           ><ChoiceSelect :model-value="form.winner || ''" title="胜者" :options="[selected?.team_a_id,selected?.team_b_id].filter(Boolean).map(teamId=>({value:teamId!,label:teamName(t?.teams || [],teamId,t?.registrations || [])}))" @update:model-value="form.winner=Number($event); form.is_draw=false" />
@@ -1203,7 +1209,7 @@ function tie() {
           ><view class="switch-row"
             ><text>弃权</text><wd-switch v-model="form.walkover" /></view
         ></template>
-        <template v-else-if="edit === 'schedule'"
+        <template v-else
           ><ChoiceSelect v-model="form.court" title="场地" :options="(cfg?.courts || []).map(c=>({value:c,label:c}))" />
           <picker
             mode="date"
@@ -1217,16 +1223,9 @@ function tie() {
             ><view class="picker-field">{{ form.time }}</view></picker
           ></template
         >
-        <template v-else
-          ><text class="field-label">组号</text
-          ><wd-input v-model="form.group" type="number" /><text
-            class="field-label"
-            >该组全部队伍 ID 的排名顺序（逗号分隔）</text
-          ><wd-input v-model="form.order" placeholder="例如 21,23,22,24"
-        /></template>
-        <text v-if="edit !== 'schedule' && (!t?.utr_certified || edit !== 'result' || selected?.status === 'completed')" class="field-label"
-          >原因（修改、撤销、同分处理必填）</text
-        ><wd-input v-if="edit !== 'schedule' && (!t?.utr_certified || edit !== 'result' || selected?.status === 'completed')" v-model="form.reason" />
+        <text v-if="edit === 'result' && (!t?.utr_certified || selected?.status === 'completed')" class="field-label"
+          >原因（修改结果时必填）</text
+        ><wd-input v-if="edit === 'result' && (!t?.utr_certified || selected?.status === 'completed')" v-model="form.reason" />
         <view v-if="t?.utr_certified && edit === 'result'" class="muted small utr-tiebreak">
           {{form.walkover || form.is_draw ? '本结果仅记录在 PlayNow。' : '保存后提交 UTR，并逐人确认赛果。'}}
         </view><wd-button
@@ -1274,6 +1273,7 @@ function tie() {
 .score-error { display: block; color: #a12828; font-size: 13px; }
 .overall-ranking { background: var(--playnow-surface); border: 1px solid var(--playnow-card-border); border-radius: var(--playnow-card-radius); padding: 16px; }
 .placing { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--playnow-card-border); }
+.group-placing { grid-template-columns: 60px minmax(0, 1fr) auto; }
 .placing-rank { color: var(--playnow-brand); font-size: 14px; font-weight: 650; }
 .placing-name { overflow-wrap: anywhere; }
 .tournament-tags { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }

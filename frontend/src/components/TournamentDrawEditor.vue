@@ -53,7 +53,7 @@ function save() {
 </script>
 <template>
   <view class="draw-editor">
-    <text class="section-title">调整对位 · v{{version}}</text><text class="muted">拖动右侧手柄交换位置，也可依次点选两个位置。双打整队交换；跨组须保持各组人数。保存后需重新发布。</text>
+    <text class="section-title">调整对位</text><text class="muted">拖动右侧手柄交换位置，也可依次点选两个位置。双打整队交换；跨组须保持各组人数。保存后需重新发布。</text>
     <view v-for="group in groups" :key="group" class="draw-group"><text class="strong">第 {{group}} 组</text>
       <template v-for="(seat,i) in seats" :key="`${seat.group_no}:${seat.position}`"><view v-if="seat.group_no===group" class="draw-seat" :class="{'seat-selected':selected===i,'seat-dragging':dragging===i}" @click="select(i)"><text>{{ knockout ? `第 ${Math.floor(seat.position/2)+1} 场 · ${seat.position%2?'B':'A'}` : `签位 ${seat.position+1}` }} · {{name(seat.team_id)}}</text><view class="drag-handle" @touchstart.stop="start(i,$event)" @touchmove.stop.prevent="move" @touchend.stop="end" @touchcancel.stop="dragging=-1" @click.stop>☰</view></view></template>
     </view>

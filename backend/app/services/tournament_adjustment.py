@@ -16,6 +16,26 @@ def initial_positions(groups, matches):
             for group, members in enumerate(groups, 1) for position, ident in enumerate(members)]
 
 
+def draw_positions(snapshot, teams, matches):
+    positions = snapshot["positions"]
+    team_ids = {team["id"] for team in teams}
+    if {seat["team_id"] for seat in positions if seat["team_id"] is not None} == team_ids:
+        return positions
+    # Older adjustments could keep the preceding draw's IDs in the JSON snapshot.
+    if any(match["kind"] == "knockout" for match in matches):
+        return initial_positions([], matches)
+    actual = {(m["group_no"], m["round_no"], m["position"]): m for m in matches}
+    counts = Counter(team["group_no"] for team in teams)
+    recovered = {}
+    for group, size in sorted(counts.items()):
+        for fixture in engine.round_robin(range(size), group):
+            match = actual[group, fixture["round_no"], fixture["position"]]
+            for side in ("team_a_id", "team_b_id"):
+                recovered[group, fixture[side]] = match[side]
+    return [dict(group_no=group, position=position, team_id=team_id)
+            for (group, position), team_id in sorted(recovered.items())]
+
+
 def validate_positions(original, proposed, knockout):
     key = lambda s:(s["group_no"], s["position"])
     if len(proposed) != len(original) or len({key(s) for s in proposed}) != len(proposed) or {key(s) for s in proposed} != {key(s) for s in original}:

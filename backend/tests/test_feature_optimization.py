@@ -89,12 +89,14 @@ async def test_expiry_removal_notifies_once(db):
     finally:task_session_factory.reset(token)
 
 
-@pytest.mark.parametrize('discipline', ['singles','doubles','mixed'])
+@pytest.mark.parametrize(('discipline', 'people', 'format'), [
+    ('singles', 3, 'round_robin'), ('singles', 3, 'knockout'), ('singles', 4, 'knockout'),
+    ('doubles', 8, 'knockout'), ('mixed', 8, 'knockout'),
+])
 @pytest.mark.asyncio
-async def test_adjust_draw_keeps_teams_public_version_and_idempotence(db,discipline):
+async def test_adjust_draw_keeps_teams_public_version_and_idempotence(db,discipline,people,format):
     from app.schemas.tournament import TournamentConfig
-    people=4 if discipline=='singles' else 8
-    tid,admin=await event(db,people,TournamentConfig(discipline=discipline, pairing="random" if discipline != "singles" else None))
+    tid,admin=await event(db,people,TournamentConfig(format=format, discipline=discipline, pairing="random" if discipline != "singles" else None))
     for uid in range(2,people+2):await register(db,tid,uid,gender='male' if uid%2==0 else 'female')
     await api.close_registration(tid,admin,db)
     await draw_at_cutoff(tid,DrawCommand(expected_version=0,idempotency_key='first-draw'),admin,db)
@@ -108,17 +110,30 @@ async def test_adjust_draw_keeps_teams_public_version_and_idempotence(db,discipl
     assert (await api.adjust_draw(tid,req,admin,db))==dict(version=2)
     after=await api.get_tournament(tid,admin,db)
     assert sorted(tuple(t['user_ids']) for t in before['teams'])==sorted(tuple(t['user_ids']) for t in after['teams'])
+    assert {s['team_id'] for s in after['draw_positions'] if s['team_id'] is not None} == {team['id'] for team in after['teams']}
     assert not after['draw_published']
     assert (await api.get_tournament(tid,None,db))['draw_version']==1
     with pytest.raises(HTTPException) as stale:
         await api.adjust_draw(tid,req.model_copy(update={'idempotency_key':'another-adjust'}),admin,db)
     assert stale.value.status_code==409
-    await api.publish_draw(tid,VersionCommand(expected_version=2),admin,db)
-    m=next(m for m in after['matches'] if m['status']=='pending' and m['team_a_id'] and m['team_b_id'])
-    await api.record_result(tid,m['id'],ResultCommand(expected_version=2,winner_id=m['team_a_id'],score='6:4'),admin,db)
+    # Reproduce old stored draws whose positions still point at the preceding version.
+    draw = await api.draw_for(db, await db.get(Tournament, tid))
+    draw.snapshot = dict(draw.snapshot, positions=before['draw_positions'])
+    await db.commit()
+    recovered = await api.get_tournament(tid, admin, db)
+    assert recovered['draw_positions'] == after['draw_positions']
+    positions = [dict(s) for s in recovered['draw_positions']]
+    positions[0]['team_id'], positions[1]['team_id'] = positions[1]['team_id'], positions[0]['team_id']
+    second = DrawAdjustCommand(expected_version=2, idempotency_key='second-adjust', reason='再次调整', positions=positions)
+    assert (await api.adjust_draw(tid, second, admin, db))['version'] == 3
+    final = await api.get_tournament(tid, admin, db)
+    assert {s['team_id'] for s in final['draw_positions'] if s['team_id'] is not None} == {team['id'] for team in final['teams']}
+    await api.publish_draw(tid,VersionCommand(expected_version=3),admin,db)
+    m=next(m for m in final['matches'] if m['status']=='pending' and m['team_a_id'] and m['team_b_id'])
+    await api.record_result(tid,m['id'],ResultCommand(expected_version=3,winner_id=m['team_a_id'],score='6:4'),admin,db)
     assert not (await api.get_tournament(tid,admin,db))['can_adjust_draw']
     with pytest.raises(HTTPException):
-        await api.adjust_draw(tid,req.model_copy(update={'expected_version':2,'idempotency_key':'played-adjust'}),admin,db)
+        await api.adjust_draw(tid,req.model_copy(update={'expected_version':3,'idempotency_key':'played-adjust'}),admin,db)
 
 
 @pytest.mark.asyncio

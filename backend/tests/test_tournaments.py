@@ -144,6 +144,29 @@ async def test_group_results_produce_shared_overall_places_only_after_completion
 
 
 @pytest.mark.asyncio
+async def test_round_robin_confirmation_ranks_only_the_tied_teams(db):
+    tid, owner = await event(db, 4, TournamentConfig(format="round_robin"))
+    for uid in range(2, 6):
+        await register(db, tid, uid)
+    await api.close_registration(tid, owner, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="tie-ranking", publish=True), owner, db)
+    detail = await api.get_tournament(tid, owner, db)
+    a, b, c, d = [team["id"] for team in detail["teams"]]
+    winners = {frozenset(pair): pair[0] for pair in [(a, b), (b, c), (c, a), (a, d), (b, d), (c, d)]}
+    for match in detail["matches"]:
+        winner = winners[frozenset((match["team_a_id"], match["team_b_id"]))]
+        await api.record_result(tid, match["id"], ResultCommand(expected_version=1,
+            winner_id=winner, score="6:4"), owner, db)
+    detail = await api.get_tournament(tid, owner, db)
+    assert {r["team_id"] for r in detail["rankings"] if r["tie_unresolved"]} == {a, b, c}
+    await api.tie_order(tid, TieCommand(expected_version=1, group_no=1,
+        team_ids=[c, a, b, d], reason="管理员确认同分排名"), owner, db)
+    detail = await api.get_tournament(tid, None, db)
+    assert [(r["team_id"], r["rank"]) for r in detail["rankings"]] == [(c, 1), (a, 2), (b, 3), (d, 4)]
+    assert not any(r["tie_unresolved"] for r in detail["rankings"])
+
+
+@pytest.mark.asyncio
 async def test_six_player_bracket_privacy_idempotence_progression(db):
     tid, admin = await event(db, 6)
     for uid in range(2, 8):
