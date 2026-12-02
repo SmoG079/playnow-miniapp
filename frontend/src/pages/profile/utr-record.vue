@@ -170,7 +170,7 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
         <view class="utr-heading utr-ranking-heading"><text class="utr-section-title">{{ legacyRank ? '世界排名' : 'World Activity Rank' }}</text><text class="utr-section-caption">年龄组 · {{ stats?.age_group || '—' }}</text></view>
         <view class="utr-ranking-card"><view class="utr-rank-symbol"><wd-icon name="trophy" size="23px" color="var(--playnow-brand)" /></view><view class="utr-rank-copy"><view class="utr-rank-number"><text v-if="stats?.world_rank !== null && stats?.world_rank !== undefined" class="utr-hash">#</text><text>{{ utrRank(stats?.world_rank) }}</text></view><text class="utr-rank-caption">{{ legacyRank ? '所在年龄段世界排名' : '所在年龄组的 UTR 活跃度排名' }}</text></view></view>
         <view v-if="account.bound" class="utr-history">
-          <view class="utr-heading"><text class="utr-section-title">历史战绩</text><text class="utr-section-caption">PlayNow UTR 认证赛</text></view>
+          <view class="utr-heading"><text class="utr-section-title">历史战绩</text><text class="utr-section-caption">UTR认证赛</text></view>
           <view v-if="matches.length" class="utr-stat-card">
             <navigator v-for="match in matches" :key="match.id" :url="`/pages/common/tournament-detail?id=${match.tournament_id}`" class="utr-match">
               <view class="utr-match-info">

@@ -6,7 +6,7 @@ import ActivityCard from "../../components/ActivityCard.vue";
 import type { ActivityCardData, ActivityKind } from "../../domain/activity-card";
 import { request, type PageResult } from "../../services/api";
 import { useSession } from "../../stores/session";
-import { clubShare, enableActivitySharing } from "../../utils/share";
+import { chatShare, clubShare, enableActivitySharing } from "../../utils/share";
 
 type ClubActivity = ActivityCardData & { id: number; kind: ActivityKind };
 type ClubMember = {
@@ -103,7 +103,7 @@ onLoad(q => {
   void loadActivities();
 });
 onShow(() => enableActivitySharing());
-onShareAppMessage(() => clubShare(id.value, club.value?.name, club.value?.cover_image));
+onShareAppMessage(() => chatShare(clubShare(id.value, club.value?.name, club.value?.cover_image)));
 onShareTimeline(() => {
   const { title, query, imageUrl } = clubShare(id.value, club.value?.name, club.value?.cover_image);
   return { title, query, imageUrl };

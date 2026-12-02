@@ -3,9 +3,10 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { createPinia, setActivePinia } from "pinia";
-import { activityShare, clubShare, enableActivitySharing, homeShare, isTimelinePreview } from "../src/utils/share";
+import { activityShare, chatShare, clubShare, enableActivitySharing, homeShare, isTimelinePreview } from "../src/utils/share";
 import { futureActivityStart } from "../src/utils/date";
 import { useSession } from "../src/stores/session";
+import { registrationNotice } from "../src/domain/activity-payment";
 
 beforeEach(() => { vi.stubGlobal("uni", {}); });
 afterEach(() => vi.unstubAllGlobals());
@@ -20,6 +21,24 @@ it("uses the detail route and safe cover without leaking temporary images", () =
   expect(activityShare("tournament",9,"周末比赛","https://cos.example/cover.jpg").imageUrl).toBe("https://cos.example/cover.jpg");
 });
 
+it.each([
+  [1000, 400, "cover", -250, 0, 1000, 400],
+  [500, 800, "cover", 0, 0, 500, 800],
+  [1000, 1000, "contain", 50, 0, 400, 400],
+] as const)("draws the share image with centered placement for %i×%i (%s)", async (width, height, fit, x, y, w, h) => {
+  const drawImage = vi.fn();
+  const image = { width, height, onload: () => {}, set src(_path: string) { this.onload(); } };
+  vi.stubGlobal("wx", {
+    createOffscreenCanvas: () => ({
+      createImage: () => image, getContext: () => ({ fillRect: vi.fn(), drawImage }),
+    }),
+    canvasToTempFilePath: ({ success }: any) => success({ tempFilePath: "wxfile://share.jpg" }),
+  });
+  const share = chatShare(homeShare(), fit);
+  await expect(share.promise).resolves.toMatchObject({ ...homeShare(), imageUrl: "wxfile://share.jpg" });
+  expect(drawImage).toHaveBeenCalledWith(image, x, y, w, h);
+});
+
 it("shares a club by public ID and sends private page shares to the public home page", () => {
   expect(clubShare(8, "网球俱乐部", "wxfile://tmp/cover.jpg")).toMatchObject({
     path: "/pages/common/club-detail?id=8", query: "id=8", imageUrl: "/static/tennis.jpg",
@@ -27,14 +46,14 @@ it("shares a club by public ID and sends private page shares to the public home 
   (uni as any).showShareMenu = vi.fn();
   enableActivitySharing(false);
   expect(uni.showShareMenu).toHaveBeenCalledWith({ menus: ["shareAppMessage"] });
-  expect(homeShare().path).toBe("/pages/home/index");
+  expect(homeShare()).toMatchObject({ path: "/pages/home/index", imageUrl: "/static/share-app-avatar.jpg" });
 });
 
 function pageHooks(page: string) {
   const source=fs.readFileSync(new URL(`../src/pages/common/${page}.vue`,import.meta.url),"utf8").match(/<script setup lang="ts">([\s\S]*?)<\/script>/)![1];
   const ast=ts.createSourceFile("page.ts",source,ts.ScriptTarget.Latest,true);
   let chat:any,timeline:any;
-  const context:any={activityShare,id:{value:42},post:{value:{title:"周末约球"}},t:{value:{title:"周末比赛"}},mine:{value:{invite_token:"partner&token"}},
+  const context:any={activityShare,chatShare,id:{value:42},post:{value:{title:"周末约球"}},t:{value:{title:"周末比赛"}},mine:{value:{invite_token:"partner&token"}},
     onShareAppMessage:(fn:any)=>chat=fn,onShareTimeline:(fn:any)=>timeline=fn};
   vm.createContext(context);
   for(const statement of ast.statements){
@@ -56,6 +75,33 @@ it("only the explicit partner invitation button includes an invitation",()=>{
   const {chat}=pageHooks("tournament-detail");
   expect(chat({from:"button",target:{dataset:{}}}).path).not.toContain("invite");
   expect(chat({from:"button",target:{dataset:{shareKind:"partner"}}})).toMatchObject({title:"邀请你成为「周末比赛」的搭档",path:"/pages/common/tournament-detail?id=42&invite=partner%26token"});
+});
+
+it("opens the free registration confirmation for a bound UTR player before submitting", async () => {
+  const { ast, context } = pageHooks("tournament-detail");
+  const confirm = vi.fn().mockResolvedValue(true);
+  const run = vi.fn().mockResolvedValue({ payment: "none" });
+  Object.assign(context, {
+    id: { value: 91 }, invite: { value: "" }, s: { requireLogin: () => true },
+    t: { value: { can_register: true, utr_certified: true, entry_fee: "0.00", payment_method: "offline" } },
+    canJoin: { value: true }, cfg: { value: null },
+    registration: { requested_group: null, gender: "", entry_team_id: null, entry_seat: null },
+    utrStatus: async () => ({ session_ready: true, player_id: "123" }),
+    request: async () => [], registrationNotice, confirm, run,
+    computed: (get: () => string) => ({ get value() { return get(); } }),
+  });
+  const notice = ast.statements.find(node => ts.isVariableStatement(node) &&
+    node.declarationList.declarations.some(decl => decl.name.getText(ast) === "registrationPaymentNotice"))!;
+  const join = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "join")!;
+  for (const fn of [notice, join]) {
+    vm.runInContext(ts.transpileModule(fn.getText(ast), {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText, context);
+  }
+  await context.join();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("本次活动免费，确认报名？"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("UTR 球员档案 #123"));
+  expect(run).toHaveBeenCalledWith("register", expect.objectContaining({ utr_consent: true }));
 });
 
 it.each([["post-detail","action"],["tournament-detail","join"]])("%s blocks guest registration before any request",async(page,fn)=>{

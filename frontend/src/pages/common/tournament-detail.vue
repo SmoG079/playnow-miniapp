@@ -20,7 +20,7 @@ import { sharedActivityId } from "../../services/activity-sharing";
 import ActivityFacts from "../../components/ActivityFacts.vue";
 import { cardSchedule } from "../../domain/activity-card";
 import ActivityShare from "../../components/ActivityShare.vue";
-import { activityShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
+import { activityShare, chatShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
 import AppShell from "../../components/AppShell.vue";
 import ClubJoinCard from "../../components/ClubJoinCard.vue";
 import ContactActions from "../../components/ContactActions.vue";
@@ -63,6 +63,9 @@ const s = useSession(),
   historyVersion = ref(0),
   history = ref<any>(null),
   mineOnly = ref(false);
+const registrationPaymentNotice = computed(() =>
+  registrationNotice(t.value?.entry_fee, t.value?.payment_method || "online"),
+);
 const galleryImages = computed(() => {
   const sources = [t.value?.cover_image, ...(t.value?.images ?? [])];
   const images = sources
@@ -341,8 +344,8 @@ async function changeGroup(group: number) {
   await run("group", { requested_group: group });
 }
 
-onShareAppMessage((event) => activityShare("tournament", id.value, t.value?.title, t.value?.cover_image,
-  event.from === "button" && event.target?.dataset?.shareKind === "partner" ? mine.value?.invite_token || undefined : undefined));
+onShareAppMessage((event) => chatShare(activityShare("tournament", id.value, t.value?.title, t.value?.cover_image,
+  event.from === "button" && event.target?.dataset?.shareKind === "partner" ? mine.value?.invite_token || undefined : undefined)));
 onShareTimeline(() => {
   const { title, query, imageUrl } = activityShare("tournament", id.value, t.value?.title, t.value?.cover_image);
   return { title, query, imageUrl };
@@ -423,7 +426,7 @@ async function join() {
   }
   const conflicts = await request<{id:number; title:string; start_time:string; end_time:string}[]>(`/tournaments/${id.value}/registration-conflicts`);
   if (conflicts.length && !(await confirm("时间冲突：\n" + conflicts.map(x => `${x.title}（${localTime(x.start_time)} — ${localTime(x.end_time)}）`).join("\n") + "\n仍要报名吗？"))) return;
-  const text = registrationNotice(t.value.entry_fee, t.value.payment_method || "online");
+  const text = registrationPaymentNotice.value;
   const consentText = utrPlayer ? `UTR 球员档案 #${utrPlayer}。
 我授权 PlayNow 提交本赛事比分，并使用我的 UTR 账号自动确认赛果。
 

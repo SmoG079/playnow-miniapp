@@ -8,7 +8,7 @@ import { sharedActivityId } from "../../services/activity-sharing";
 import ActivityFacts from "../../components/ActivityFacts.vue";
 import { cardSchedule } from "../../domain/activity-card";
 import ActivityShare from "../../components/ActivityShare.vue";
-import { activityShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
+import { activityShare, chatShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
 import AppShell from "../../components/AppShell.vue";
 import { request } from "../../services/api";
 import { SUPPORT_PHONE } from "../../config";
@@ -76,7 +76,7 @@ onLoad((q) => {
     .finally(load);
 });
 onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
-onShareAppMessage(() => activityShare("post", id.value, post.value?.title, post.value?.images?.[0]));
+onShareAppMessage(() => chatShare(activityShare("post", id.value, post.value?.title, post.value?.images?.[0])));
 onShareTimeline(() => {
   const { title, query, imageUrl } = activityShare("post", id.value, post.value?.title, post.value?.images?.[0]);
   return { title, query, imageUrl };

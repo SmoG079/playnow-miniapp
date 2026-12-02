@@ -12,7 +12,7 @@ import { openPage } from "../../utils/navigation";
 import { useDiscovery } from "../../stores/discovery";
 import { useSession } from "../../stores/session";
 import { sortOptions, sortValues, levelOptions, discoveryQuery, ownLevel } from "../../services/discovery";
-import { enableActivitySharing, homeShare, isTimelinePreview } from "../../utils/share";
+import { chatShare, enableActivitySharing, homeShare, isTimelinePreview } from "../../utils/share";
 
 const location = useDiscovery(), session = useSession();
 // #ifdef MP-WEIXIN
@@ -20,7 +20,7 @@ onLoad(q => {
   if (isTimelinePreview() && typeof q?.city === "string") location.selectCity(q.city.slice(0, 64));
 });
 onShow(() => enableActivitySharing());
-onShareAppMessage(homeShare);
+onShareAppMessage(() => chatShare(homeShare(), "contain"));
 onShareTimeline(() => {
   const { title, imageUrl } = homeShare();
   return { title, imageUrl, query: location.city ? `city=${encodeURIComponent(location.city)}` : "" };
