@@ -54,6 +54,7 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
     await db.commit()
 
     class BoundClient:
+        player_name = "NEW PLAYER"
         profile = {"player_id": 123, "member_id": 456, "rating": None, "rating_range": "1.0–3.0",
                    "played": 0, "won": 0, "lost": 0, "activity_rank": None, "activity_rank_label": None}
 
@@ -99,6 +100,7 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
         db.expire_all()
         cached = await client.get(path, headers=headers, params=trial)
         assert cached.json()["rating_range"] == "1.0–3.0"
+        assert (await db.get(UtrConnection, "2")).player_name == "NEW PLAYER"
         BoundClient.profile.update(rating=3.17, rating_range=None, played=5, won=1, lost=4)
         refreshed = await client.post(path + "/refresh", headers=headers, params=trial)
         assert refreshed.status_code == 200 and refreshed.json()["rating"] == 3.17
@@ -196,6 +198,45 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
             "played": 7, "won": 3, "lost": 4,
             "activity_rank": 100, "activity_rank_label": "World Activity Rank: Ages 22-29",
         }
+
+
+def test_public_player_name_requires_matching_profile(monkeypatch):
+    from requests import Response
+    from app.services.utr_website.client import UTR
+
+    def profile(_client, method, _origin, path, *, authenticated):
+        assert method == "GET" and not authenticated
+        assert path.startswith("/v1/player/")
+        response = Response()
+        response.status_code = 200
+        response._content = '{"id":123,"firstName":"小明","lastName":"李"}'.encode()
+        return response
+
+    monkeypatch.setattr(UTR, "_request", profile)
+    with UTR() as client:
+        assert client.get_public_player_name(123) == "XIAOMING LI"
+        assert client.get_public_player_name(456) is None
+
+
+@pytest.mark.asyncio
+async def test_missing_utr_names_can_be_filled_independently(db, monkeypatch):
+    from app.services.utr_accounts import fill_player_names
+    from app.services.utr_website.client import UTR, UTRError
+
+    def profile(_client, player_id):
+        if player_id == 456:
+            raise UTRError("UTR unavailable")
+        return "XIAOMING LI"
+
+    monkeypatch.setattr(UTR, "get_public_player_name", profile)
+    db.add_all([
+        UtrConnection(user_id="1", player_id="123", member_id="10", cookies=b"one"),
+        UtrConnection(user_id="2", player_id="456", member_id="20", cookies=b"two"),
+    ])
+    await db.commit()
+    assert await fill_player_names(db, {"1": "123", "2": "456"}) == {"1": "XIAOMING LI"}
+    assert (await db.get(UtrConnection, "1")).player_name == "XIAOMING LI"
+    assert (await db.get(UtrConnection, "2")).player_name is None
 
 
 @pytest.mark.parametrize(("utr_range", "rating", "rating_range"), [

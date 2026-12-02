@@ -1,4 +1,5 @@
 """PlayNow-owned storage and request handling for authorized UTR sessions."""
+import asyncio
 import base64
 import json
 import time
@@ -6,6 +7,7 @@ from datetime import datetime, timedelta
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
@@ -101,6 +103,8 @@ async def bind(db, user_id, identity, client):
         db.add(connection)
     connection.cookies = cipher().encrypt(client.export_cookies())
     connection.expires_at = profile_expiry(client)
+    if client.player_name:
+        connection.player_name = client.player_name
     try:
         await db.flush()
     except IntegrityError:
@@ -109,6 +113,40 @@ async def bind(db, user_id, identity, client):
     if pending:
         await db.delete(pending)
     return {"state": "complete", "bound": True, "player_id": str(player)}
+
+
+async def fill_player_names(db, missing: dict[str, str]) -> dict[str, str]:
+    """Fetch only missing public names, without using a participant's session."""
+    if not missing:
+        return {}
+    slots = asyncio.Semaphore(6)
+    names: dict[str, str] = {}
+
+    def fetch(player_id):
+        with UTR(timeout=2.5) as client:
+            return client.get_public_player_name(int(player_id))
+
+    async def read(user_id, player_id):
+        async with slots:
+            try:
+                name = await run_in_threadpool(fetch, player_id)
+            except (UTRError, ValueError):
+                return
+            if name:
+                names[user_id] = name
+
+    try:
+        async with asyncio.timeout(6):
+            await asyncio.gather(*(read(user_id, player_id) for user_id, player_id in missing.items()))
+    except TimeoutError:
+        pass
+    for user_id, name in sorted(names.items()):
+        await db.execute(update(UtrConnection).where(
+            UtrConnection.user_id == user_id,
+            UtrConnection.player_id == missing[user_id],
+            UtrConnection.player_name.is_(None),
+        ).values(player_name=name))
+    return names
 
 
 def remaining(deadline):

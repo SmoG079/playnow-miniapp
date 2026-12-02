@@ -44,7 +44,7 @@ def test_community_wallet_upgrade_preserves_receipts_and_members():
             assert c.execute(sa.text('SELECT club_id,user_id FROM community_members')).one()==(1,'1')
             assert c.scalar(sa.text('SELECT COUNT(*) FROM activity_transfers'))==0
             assert c.scalar(sa.text('SELECT COUNT(*) FROM activity_withdrawals'))==0
-            assert c.scalar(sa.text('SELECT version_num FROM alembic_version'))=='20261202_utr_range'
+            assert c.scalar(sa.text('SELECT version_num FROM alembic_version'))=='20261202_utr_match_history'
             assert c.execute(sa.text('SELECT tournament_id,user_id,status,checked_in_at,checked_in_by FROM tournament_registrations WHERE id=1')).one()==(702,'2','confirmed',None,None)
             inspector=sa.inspect(c)
             assert any(f['constrained_columns']==['order_id'] for f in inspector.get_foreign_keys('activity_earnings'))

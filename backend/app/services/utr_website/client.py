@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 
 import requests
 
+from app.services.utr_profile import normalize_name
+
 from . import _results
 from ._cookies import UTR_DOMAINS, decode_cookies, encode_cookies, jwt_expiry, utc_expiry
 from ._registration import RegistrationMixin
@@ -54,6 +56,18 @@ def _id(value: object, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{name} 必须是正整数")
     return value
+
+
+def _player_name(profile: dict) -> str | None:
+    names = (profile.get("firstName"), profile.get("lastName"))
+    if not all(isinstance(name, str) and name.strip() for name in names):
+        return None
+    try:
+        first_name = normalize_name(names[0])
+        last_name = normalize_name(names[1], surname=True)
+    except ValueError:
+        return None
+    return f"{first_name} {last_name}"
 
 
 def _score_date(played_at: datetime | None) -> str:
@@ -131,6 +145,7 @@ class UTR(RegistrationMixin):
         self._interval = request_interval
         self._next_request = 0.0
         self._account: dict[str, int | None] | None = None
+        self.player_name: str | None = None
         self._session = requests.Session()
         if cookies is not None:
             for cookie in decode_cookies(cookies):
@@ -157,6 +172,7 @@ class UTR(RegistrationMixin):
 
     def _invalidate(self) -> None:
         self._account = None
+        self.player_name = None
         self._session.cookies.clear()
 
     def session_status(self) -> dict:
@@ -229,6 +245,7 @@ class UTR(RegistrationMixin):
         if self._email and email.casefold() != self._email.casefold():
             raise UTRAuthError("UTR 会话所属账户与配置邮箱不一致；请为不同账号使用不同的会话文件")
         self._account = {"member_id": member_id, "player_id": player_id}
+        self.player_name = _player_name(claimed) if isinstance(claimed, dict) else None
 
     def login(self, *, force: bool = False) -> dict[str, int | None]:
         """返回登录用户的 member_id 和已认领档案的 player_id。"""
@@ -283,8 +300,16 @@ class UTR(RegistrationMixin):
         self._check("GET", path, response)
         return _json_object(response, "球员查询")
 
+    def get_public_player_name(self, player_id: int) -> str | None:
+        path = f"/v1/player/{_id(player_id, 'player_id')}/profile"
+        response = self._request("GET", API, path, authenticated=False)
+        self._check("GET", path, response)
+        profile = _json_object(response, "球员查询")
+        return _player_name(profile) if profile.get("id") == player_id else None
+
     def get_profile(self) -> dict:
         profile = self._read_player("/v1/player/{player_id}/profile")
+        self.player_name = _player_name(profile) or self.player_name
         if "myUtrSingles" not in profile:
             raise UTRError("UTR 球员档案缺少 myUtrSingles")
         rating = profile["myUtrSingles"]

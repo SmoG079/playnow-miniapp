@@ -439,6 +439,10 @@ class PaginatedResponse(BaseModel):
     page_size: int
 
 
+class UtrMatchHistoryResponse(PaginatedResponse):
+    player_name: Optional[str] = None
+
+
 # ── Match Post ──
 
 class PostCreate(BaseModel):

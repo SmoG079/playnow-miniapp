@@ -12,11 +12,12 @@ from app.api.deps import get_current_user, _v
 from app.models.models import (
     User, UserUtrRecord, UtrConnection, ClubMember, Notification, BookingOrder, Venue, Club,
     VenueTimeSlot, OrderStatus, MatchPost, MatchRegistration, Tournament, TournamentRegistration,
+    TournamentDraw, TournamentMatch, TournamentTeam, TournamentTeamMember,
 )
 from app.schemas.schemas import (
     UserMeResponse, UserUpdate, PaginatedResponse, NotificationBrief,
     BookingDetail, PostBrief, MyPostRegistration, RatingAssessmentRequest, RatingAssessmentResponse,
-    UserUtrRecordResponse,
+    UserUtrRecordResponse, UtrMatchHistoryResponse,
 )
 
 from app.services import utr_accounts, utr_alerts
@@ -79,7 +80,63 @@ async def refresh_my_utr_record(current_user: User = Depends(get_utr_record_user
     record.utr_synced_at = utr_accounts.now()
     connection.cookies = cookies
     connection.expires_at = expires_at
+    if client.player_name:
+        connection.player_name = client.player_name
     return await my_utr_record(current_user, db)
+
+
+@router.get("/me/utr-record/matches", response_model=UtrMatchHistoryResponse)
+async def my_utr_matches(
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=20),
+    current_user: User = Depends(get_utr_record_user), db: AsyncSession = Depends(get_db),
+):
+    match, draw, team, member = TournamentMatch, TournamentDraw, TournamentTeam, TournamentTeamMember
+    played_at = func.coalesce(match.scheduled_at, Tournament.start_time)
+    query = (
+        select(match, Tournament.id, Tournament.title, played_at, member.team_id)
+        .join(draw, draw.id == match.draw_id)
+        .join(Tournament, Tournament.id == draw.tournament_id)
+        .join(member, and_(member.draw_id == draw.id,
+                          or_(member.team_id == match.team_a_id, member.team_id == match.team_b_id)))
+        .where(member.user_id == current_user.id, Tournament.utr_certified.is_(True),
+               draw.published_at.is_not(None), match.status == "completed")
+    )
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = (await db.execute(query.order_by(played_at.desc(), match.id.desc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    opponent_ids = {m.team_b_id if m.team_a_id == my_team else m.team_a_id for m, *_, my_team in rows}
+    opponent_rows = []
+    if opponent_ids:
+        opponent_rows = (await db.execute(
+            select(team.id, team.name, User.id, User.nickname,
+                   UtrConnection.player_id, UtrConnection.player_name)
+            .select_from(team).join(member, member.team_id == team.id)
+            .join(User, User.id == member.user_id)
+            .outerjoin(UtrConnection, UtrConnection.user_id == User.id)
+            .where(team.id.in_(opponent_ids)).order_by(member.id)
+        )).all()
+    missing = {user_id: utr_id for _, _, user_id, _, utr_id, name in opponent_rows if utr_id and not name}
+    own = (await db.execute(select(UtrConnection.player_id, UtrConnection.player_name)
+                            .where(UtrConnection.user_id == current_user.id))).one_or_none()
+    if own and not own.player_name:
+        missing[current_user.id] = own.player_id
+    filled = await utr_accounts.fill_player_names(db, missing)
+    opponents = {}
+    for team_id, team_name, user_id, nickname, _, name in opponent_rows:
+        opponents.setdefault(team_id, []).append(name or filled.get(user_id) or nickname or team_name)
+    items = []
+    for result, tournament_id, title, date, my_team in rows:
+        is_team_a = result.team_a_id == my_team
+        opponent_id = result.team_b_id if is_team_a else result.team_a_id
+        score = result.score
+        if score and not is_team_a:
+            score = " ".join(":".join(reversed(pair.split(":"))) for pair in score.split())
+        outcome = "draw" if result.is_draw else "win" if result.winner_id == my_team else "loss"
+        items.append(dict(id=result.id, tournament_id=tournament_id, tournament_title=title,
+                          played_at=date, opponents=opponents.get(opponent_id, []),
+                          score=score, outcome=outcome, walkover=result.walkover))
+    return UtrMatchHistoryResponse(items=items, total=total, page=page, page_size=page_size,
+                                   player_name=(own.player_name if own else None) or filled.get(current_user.id))
 
 
 @router.get("/me/managed-tournaments", response_model=PaginatedResponse)

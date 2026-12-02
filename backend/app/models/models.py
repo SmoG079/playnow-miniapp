@@ -741,6 +741,7 @@ class UtrConnection(Base):
     user_id = Column(_utr_user_key(), ForeignKey("users.id"), primary_key=True)
     player_id = Column(String(20), nullable=False, unique=True)
     member_id = Column(String(20), nullable=False, unique=True)
+    player_name = Column(String(128), nullable=True)
     cookies = Column(LargeBinary, nullable=False)
     expires_at = Column(DateTime, nullable=True)
 

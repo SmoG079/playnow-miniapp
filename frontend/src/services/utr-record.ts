@@ -15,6 +15,16 @@ export interface UtrRecord extends UtrStats {
   avatar_url: string | null;
   ntrp_level: number | null;
 }
+export interface UtrMatch {
+  id: number;
+  tournament_id: number;
+  tournament_title: string;
+  played_at: string;
+  opponents: string[];
+  score: string | null;
+  outcome: "win" | "loss" | "draw";
+  walkover: boolean;
+}
 export const UTR_SOURCE_NOTE = "所有数据（包括世界排名）均来自 UTR 官网。世界排名仅代表所在年龄段在 UTR 系统中按积分排序产生的世界排名，不能严格代表真实水平差异。";
 
 function isUtrTrial() {
@@ -31,6 +41,13 @@ export function canAccessUtrRecord(role?: string) {
 
 function utrRecordPath(refresh = false) {
   return `/users/me/utr-record${refresh ? "/refresh" : ""}${isUtrTrial() ? "?mini_program_env=trial" : ""}`;
+}
+
+export function getMyUtrMatches(page: number) {
+  const trial = isUtrTrial() ? "&mini_program_env=trial" : "";
+  return request<{ items: UtrMatch[]; total: number; player_name: string | null }>(
+    `/users/me/utr-record/matches?page=${page}${trial}`,
+  );
 }
 
 export function getMyUtrRecord() {

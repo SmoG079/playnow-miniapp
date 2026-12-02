@@ -11,11 +11,11 @@ from requests import Response
 from requests.cookies import create_cookie
 from sqlalchemy import select
 
-from app.api.v1 import tournaments, utr
+from app.api.v1 import tournaments, users, utr
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models.models import Notification, Tournament, TournamentRegistration, User, UtrConnection, UtrScoreJob, UtrSignup
+from app.models.models import Notification, Tournament, TournamentRegistration, TournamentTeamMember, User, UtrConnection, UtrScoreJob, UtrSignup
 from app.schemas.tournament import DrawCommand, ResultCommand, RegistrationCommand, TournamentConfig, VersionCommand
 from app.services import utr_accounts, utr_scores
 from app.services.utr_profile import normalize_name, normalize_region
@@ -46,7 +46,7 @@ async def test_certified_doubles_require_consent_and_confirm_each_player_once(db
     for uid in range(2, 6):
         identity = str(uid)
         db.add(UtrConnection(user_id=identity, player_id=str(uid+100), member_id=str(uid+200),
-                             cookies=b"simulated", expires_at=utr_accounts.now()+timedelta(hours=1)))
+                             player_name=f"PLAYER {uid}", cookies=b"simulated", expires_at=utr_accounts.now()+timedelta(hours=1)))
         await db.flush()
         response = await register(db, tid, identity, utr_consent=True)
         participant = await db.get(TournamentRegistration, response["registration_id"])
@@ -60,6 +60,51 @@ async def test_certified_doubles_require_consent_and_confirm_each_player_once(db
                         utr_tiebreaks={2:5})
     assert (await tournaments.record_result(tid, match["id"], req, organizer, db))["utr_sync"] == "queued"
     await db.commit()
+
+    app = FastAPI()
+    app.include_router(users.router)
+    app.dependency_overrides[get_db] = lambda: db
+    lookups = []
+
+    def lookup_name(_client, player_id):
+        lookups.append(player_id)
+        return f"PLAYER {player_id - 100}"
+
+    monkeypatch.setattr(UTR, "get_public_player_name", lookup_name)
+    path = "/users/me/utr-record/matches?mini_program_env=trial&page_size=1"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated") as client:
+        assert (await client.get(path)).status_code == 401
+        for own_side, other_side, outcome, score in (
+            ("team_a_id", "team_b_id", "loss", "4:6 6:7"),
+            ("team_b_id", "team_a_id", "win", "6:4 7:6"),
+        ):
+            players = (await db.scalars(select(TournamentTeamMember).where(TournamentTeamMember.team_id.in_(
+                (match[own_side], match[other_side])
+            )).order_by(TournamentTeamMember.id))).all()
+            owner = next(player.user_id for player in players if player.team_id == match[own_side])
+            opponent = next(player.user_id for player in players if player.team_id == match[other_side])
+            if own_side == "team_a_id":
+                for identity in (owner, opponent):
+                    (await db.get(UtrConnection, identity)).player_name = None
+                await db.commit()
+            headers = {"Authorization": "Bearer " + create_access_token(owner)}
+            response = await client.get(path, headers=headers)
+            assert response.status_code == 200
+            data = response.json()
+            assert data["total"] == 1
+            result, = data["items"]
+            assert result["opponents"] == [f"PLAYER {player.user_id}" for player in players
+                                            if player.team_id == match[other_side]]
+            assert (result["outcome"], result["score"]) == (outcome, score)
+            assert data["player_name"] == f"PLAYER {owner}"
+            if own_side == "team_a_id":
+                assert sorted(lookups) == sorted((int(owner) + 100, int(opponent) + 100))
+                assert (await db.get(UtrConnection, opponent)).player_name == f"PLAYER {opponent}"
+                lookups.clear()
+            assert (await client.get(path + "&page=2", headers=headers)).json()["items"] == []
+            assert not lookups
+        headers = {"Authorization": "Bearer " + create_access_token(organizer.id)}
+        assert (await client.get(path, headers=headers)).json()["items"] == []
 
     calls = []
 
@@ -147,7 +192,8 @@ async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, 
             self.status_code = status_code
             self._content = json.dumps(body).encode()
 
-    member = {"id": 456, "email": "player@example.com", "claimedPlayer": {"playerId": 123}}
+    member = {"id": 456, "email": "player@example.com",
+              "claimedPlayer": {"playerId": 123, "firstName": "Xiaoming", "lastName": "Li"}}
     cookie_value = "upstream-session-must-not-be-returned"
 
     def login_request(client, method, _origin, path, *, authenticated, payload):
@@ -183,6 +229,7 @@ async def test_existing_utr_login_requires_a_session_for_admins_and_players(db, 
         assert response.json() == {"state": "complete", "bound": True, "player_id": "123"}
         connection = await db.get(UtrConnection, user_id)
         assert connection is not None and cookie_value.encode() not in connection.cookies
+        assert connection.player_name == "XIAOMING LI"
         assert cookie_value not in response.text
 
 
@@ -362,6 +409,7 @@ async def test_registration_cooldown_survives_request_boundaries(db, enable_utr,
     calls = []
 
     class FakeClient:
+        player_name = None
         def __init__(self, email=None, password=None, cookies=None):
             self.email = email
             self.clock = (0, 0)
