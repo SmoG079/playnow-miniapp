@@ -8,26 +8,29 @@ from sqlalchemy import select,func
 from app.api.v1 import messages
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.models import User,MatchPost,Activity,DirectMessage,DirectConversation,Notification,NotificationType
+from app.models.models import User,MatchPost,Activity,DirectMessage,DirectConversation,Notification,NotificationType,MatchRegistration,RegistrationStatus
 from tests.test_tournaments import db
 
 async def setup(db,monkeypatch):
     monkeypatch.setattr(messages,'check_rate_limit',AsyncMock())
     db.add_all([Activity(id=800,kind='post'),Activity(id=801,kind='post')]);await db.flush()
     db.add_all([MatchPost(id=800,user_id='1',title='约球',preferred_date=date.today()+timedelta(days=1),preferred_start=time(10),preferred_end=time(12)),MatchPost(id=801,user_id='1',title='另一场约球')]);await db.flush()
-    sender=await db.get(User,'2');receiver=await db.get(User,'1');outsider=await db.get(User,'3')
-    c=await messages.contact(messages.ContactActivity(activity_id=800),sender,db)
+    sender=await db.get(User,'1');receiver=await db.get(User,'2');outsider=await db.get(User,'3')
+    db.add_all([MatchRegistration(post_id=ident,user_id=receiver.id,status=RegistrationStatus.approved) for ident in (800,801)])
+    await db.flush()
+    c=await messages.contact(messages.ContactActivity(activity_id=800,target_user_id=receiver.public_id),sender,db)
     return c,sender,receiver,outsider
 
 @pytest.mark.asyncio
-async def test_contact_reuses_pair_and_does_not_reveal_private_identity(db,monkeypatch):
+async def test_contact_reuses_only_the_same_activity_and_does_not_reveal_private_identity(db,monkeypatch):
     c,s,r,_=await setup(db,monkeypatch)
-    assert (await messages.contact(messages.ContactActivity(activity_id=801),s,db))['id']==c['id']
-    assert await db.scalar(select(func.count()).select_from(DirectConversation))==1
+    assert (await messages.contact(messages.ContactActivity(activity_id=800,target_user_id=r.public_id),s,db))['id']==c['id']
+    assert (await messages.contact(messages.ContactActivity(activity_id=801,target_user_id=r.public_id),s,db))['id']!=c['id']
+    assert await db.scalar(select(func.count()).select_from(DirectConversation))==2
     assert 'phone' not in c['peer'] and 'openid' not in c['peer'] and 'id' not in c['peer']
     assert (await messages.conversations(1,20,r,db))['items']==[]
     with pytest.raises(HTTPException) as e:await messages.contact(messages.ContactActivity(activity_id=800),r,db)
-    assert e.value.status_code==409
+    assert e.value.status_code==403
 
 @pytest.mark.asyncio
 async def test_text_unread_and_retry_are_idempotent(db,monkeypatch):
@@ -145,13 +148,40 @@ async def test_organiser_can_message_a_signed_up_player_only(db, monkeypatch):
         messages.ContactActivity(activity_id=810, target_user_id=public_user_id("3")), owner, db
     )
     assert chat["peer"]["nickname"] == "选手3"
-    # The player reaches the organiser through the same single conversation.
-    assert (await messages.contact(
-        messages.ContactActivity(activity_id=810, target_user_id=public_user_id("1")), player, db
-    ))["id"] == chat["id"]
+    with pytest.raises(HTTPException, match="活动管理方"):
+        await messages.contact(messages.ContactActivity(activity_id=810, target_user_id=owner.public_id), player, db)
+    with pytest.raises(HTTPException, match="会话不存在"):
+        await messages.send(chat["id"], messages.SendMessage(client_id="before-start", content="抢先发送"), player, db)
+    with pytest.raises(HTTPException, match="会话不存在"):
+        await messages.detail(chat["id"], player, db)
+    await messages.send(chat["id"], messages.SendMessage(client_id="host-message", content="活动通知"), owner, db)
+    assert (await messages.detail(chat["id"], player, db))["can_send"]
+    await messages.send(chat["id"], messages.SendMessage(client_id="player-reply", content="收到"), player, db)
     # Nobody else may open a chat with a participant.
     with pytest.raises(HTTPException) as error:
         await messages.contact(
             messages.ContactActivity(activity_id=810, target_user_id=public_user_id("3")), outsider, db
         )
     assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_legacy_threads_do_not_appear_or_open_and_are_retained(db, monkeypatch):
+    chat, host, player, _ = await setup(db, monkeypatch)
+    message = await messages.send(chat['id'], messages.SendMessage(client_id='old-message', content='历史私信'), host, db)
+    old = await db.get(DirectConversation, chat['id'])
+    old.pair_key = '0' * 64
+    await db.commit()
+
+    for user in (host, player):
+        assert (await messages.conversations(1,20,user,db))['items'] == []
+        assert (await messages.unread_count(user,db)) == {'count':0,'by_conversation':{}}
+        with pytest.raises(HTTPException, match='会话不存在'):
+            await messages.detail(chat['id'],user,db)
+        with pytest.raises(HTTPException, match='会话不存在'):
+            await messages.history(chat['id'],None,None,30,user,db)
+
+    assert (await db.get(DirectMessage, message['id'])).content == '历史私信'
+    fresh = await messages.contact(messages.ContactActivity(activity_id=800,target_user_id=player.public_id),host,db)
+    assert fresh['id'] != chat['id']
+    assert (await messages.conversations(1,20,player,db))['total'] == 0

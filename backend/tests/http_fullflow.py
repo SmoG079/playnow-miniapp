@@ -104,11 +104,9 @@ registrations=call('GET','/users/me/registrations',member)
 assert registrations['total']==1 and registrations['items'][0]['ref_id']==post
 assert registrations['items'][0]['status']=='approved'
 assert call('GET','/users/me/registrations',other)['total']==0
-comment=call('POST',f'/posts/{post}/comments',member,json={'content':'hello'})['id']
-reply=call('POST',f'/posts/{post}/comments',owner,json={'content':'reply','parent_id':comment})
-assert call('GET',f'/posts/{post}/comments')['items'][0]['reply_count']==1
-call('DELETE',f'/posts/{post}/comments/{comment}',other,expected=403)
-call('DELETE',f'/posts/{post}/comments/{comment}',member)
+call('GET',f'/posts/{post}/comments',expected=404)
+call('POST',f'/posts/{post}/comments',member,expected=404,json={'content':'hello'})
+call('DELETE',f'/posts/{post}/comments/1',member,expected=404)
 assert call('GET','/users/me/notifications/unread-count',owner)['count']>0
 notifications=call('GET','/users/me/notifications',owner)['items']
 nid=notifications[0]['id']

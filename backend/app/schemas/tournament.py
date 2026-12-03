@@ -21,7 +21,7 @@ class TournamentConfig(BaseModel):
     courts: list[str] = Field(
         default_factory=lambda: ["1号场地"], min_length=1, max_length=16
     )
-    match_minutes: int = Field(45, ge=5, le=300)
+    match_minutes: int = Field(30, ge=5, le=300)
     third_place: bool = False
     allow_draw: bool = False
     max_parallel: int | None = Field(None, ge=1, le=16)

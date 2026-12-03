@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_ACTIVITY_COVER } from "../utils/share";
 import { computed } from "vue";
 import Photo from "./Photo.vue";
 import UtrVerifiedTag from "./UtrVerifiedTag.vue";
@@ -31,7 +32,7 @@ const hostAvatar = computed(() => tournament.value ? (props.item.club_id ? props
         <view class="card-kind"><wd-tag size="medium" type="primary" variant="light" :icon="tournament ? 'trophy' : 'user-group'">{{ details.typeLabel }}</wd-tag></view>
       </view>
       <view class="card-schedule">
-        <view class="card-thumbnail"><Photo :src="cover" :fallback="tournament ? '/static/tennis.jpg' : '/static/court.jpg'" /></view>
+        <view class="card-thumbnail"><Photo :src="cover" :fallback="DEFAULT_ACTIVITY_COVER" /></view>
         <view class="schedule-copy">
           <text class="card-date">{{ schedule.dateLabel }}</text><text class="card-time">{{ schedule.timeLabel }}</text>
           <text class="card-place">{{ details.place }}</text><text v-if="details.address" class="card-address">{{ details.address }}</text>

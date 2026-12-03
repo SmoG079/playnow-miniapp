@@ -321,7 +321,7 @@ async def test_closed_post_retains_messages_and_cannot_reopen_or_reduce_approved
     assert exc.value.status_code == 409
     detail = await posts.get_post(1, db, None)
     assert detail.registrations[0].message == "公开留言"
-    assert (await posts.list_comments(1, 1, 20, db)).total == 1
+    assert await db.scalar(select(Comment.content).where(Comment.post_id == 1)) == "历史评论"
 
 
 @pytest.mark.asyncio

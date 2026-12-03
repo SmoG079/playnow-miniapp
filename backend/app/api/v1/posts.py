@@ -12,12 +12,11 @@ from app.api.deps import get_optional_user, get_current_user, _v
 from app.services.activity_ids import allocate_activity
 from app.models.models import (
     User, Club, ClubMember, Venue, MatchPost, MatchRegistration, MatchPostStatus,
-    RegistrationStatus, Notification, NotificationType, Comment, BookingOrder,
+    RegistrationStatus, Notification, NotificationType, BookingOrder,
 )
 from app.schemas.schemas import (
     PostCreate, PostUpdate, PostBrief, PostDetail, PostListParams, PaginatedResponse,
     RegisterPostRequest, ReviewRegistrationRequest, RegistrationBrief,
-    CommentCreate, CommentBrief,
 )
 
 from app.services import post_payments as payments
@@ -437,9 +436,9 @@ async def get_post(post_id: int, db: AsyncSession = Depends(get_db), viewer: Opt
             cover_image = cover_image or club.cover_image
             club_documents = club.documents if await can_view_club_documents(db, club, viewer) else None
 
-    # Contact the organiser by phone or in-app chat; the number is only for logged-in球友.
     return PostDetail(
         id=post.id, club_id=post.club_id, user_id=post.user_id,
+        can_manage=sees_contacts,
         city=effective_city, address=venue_address if post.venue_id else post.address, location_name=post.location_name, latitude=effective_lat, longitude=effective_lng,
         title=post.title, sport_type=post.sport_type,
         preferred_date=post.preferred_date,
@@ -730,126 +729,6 @@ async def post_payment_status(post_id: int, current_user: User = Depends(get_cur
     return {"payment": reg.payment, "status": _v(reg.status)}
 
 
-@router.get("/{post_id}/comments")
-async def list_comments(
-    post_id: int,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=50),
-    db: AsyncSession = Depends(get_db),
-):
-    # Verify post exists
-    post_result = await db.execute(select(MatchPost).where(MatchPost.id == post_id))
-    if not post_result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Post not found")
-
-    # Top-level comments
-    total = await db.scalar(select(func.count(Comment.id)).where(
-        Comment.post_id == post_id, Comment.parent_id.is_(None),
-    )) or 0
-    result = await db.execute(
-        select(Comment, User.nickname, User.avatar_url)
-        .join(User, Comment.user_id == User.id)
-        .where(
-            Comment.post_id == post_id,
-            Comment.parent_id.is_(None),
-        )
-        .order_by(Comment.created_at.desc(), Comment.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    rows = result.all()
-
-    from collections import defaultdict
-    from sqlalchemy.orm import aliased
-    parent_ids = [c.id for c, *_ in rows]
-    replies_by_parent = defaultdict(list)
-    reply_counts = {}
-    if parent_ids:
-        ranked = select(Comment, func.row_number().over(partition_by=Comment.parent_id,
-            order_by=(Comment.created_at, Comment.id)).label("reply_rank")).where(Comment.parent_id.in_(parent_ids)).subquery()
-        reply = aliased(Comment, ranked)
-        reply_rows = (await db.execute(select(reply, User.nickname, User.avatar_url)
-            .join(User, reply.user_id == User.id).where(ranked.c.reply_rank <= 3)
-            .order_by(reply.parent_id, reply.created_at, reply.id))).all()
-        for r, nickname, avatar in reply_rows:
-            replies_by_parent[r.parent_id].append(_comment_to_brief(r, nickname, avatar))
-        reply_counts = dict((await db.execute(select(Comment.parent_id, func.count(Comment.id))
-            .where(Comment.parent_id.in_(parent_ids)).group_by(Comment.parent_id))).all())
-    items = []
-    for comment, nickname, avatar in rows:
-        brief = _comment_to_brief(comment, nickname, avatar)
-        brief.reply_count = reply_counts.get(comment.id, 0)
-        brief.replies = replies_by_parent[comment.id]
-        items.append(brief)
-
-    return PaginatedResponse(items=items, total=total, page=page, page_size=page_size)
-
-
-@router.post("/{post_id}/comments")
-async def create_comment(
-    post_id: int,
-    req: CommentCreate,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    post_result = await db.execute(select(MatchPost).where(MatchPost.id == post_id))
-    post = post_result.scalar_one_or_none()
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found")
-
-    if req.parent_id:
-        parent_result = await db.execute(
-            select(Comment).where(
-                Comment.id == req.parent_id,
-                Comment.post_id == post_id,
-                Comment.parent_id.is_(None),  # only reply to top-level comments
-            )
-        )
-        if not parent_result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Invalid parent comment")
-
-    comment = Comment(
-        post_id=post_id,
-        user_id=current_user.id,
-        parent_id=req.parent_id,
-        content=req.content,
-    )
-    db.add(comment)
-    await db.flush()
-    await db.refresh(comment)
-
-    # Notify post owner
-    if current_user.id != post.user_id:
-        notif = Notification(
-            user_id=post.user_id,
-            type=NotificationType.match,
-            title="你的约球帖有新评论",
-            content=f"用户 {current_user.nickname or '新用户'} 评论了《{post.title}》",
-            ref_id=post.id,
-            ref_type="match_post",
-        )
-        db.add(notif)
-
-    # Notify parent comment author if replying
-    if req.parent_id:
-        parent_comment_result = await db.execute(
-            select(Comment).where(Comment.id == req.parent_id)
-        )
-        parent_comment = parent_comment_result.scalar_one_or_none()
-        if parent_comment and parent_comment.user_id != current_user.id:
-            reply_notif = Notification(
-                user_id=parent_comment.user_id,
-                type=NotificationType.match,
-                title="有人回复了你的评论",
-                content=f"用户 {current_user.nickname or '新用户'} 回复了你的评论",
-                ref_id=post.id,
-                ref_type="match_post",
-            )
-            db.add(reply_notif)
-
-    return _comment_to_brief(comment, current_user.nickname, current_user.avatar_url)
-
-
 @router.post("/{post_id}/close")
 async def close_post(
     post_id: int, current_user: User = Depends(get_current_user),
@@ -875,45 +754,3 @@ async def close_post(
                 await db.commit()
     await db.flush()
     return {"msg": "ok", "refund_failed": refund_failed}
-
-
-@router.delete("/{post_id}/comments/{comment_id}")
-async def delete_comment(
-    post_id: int,
-    comment_id: int,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    post_result = await db.execute(select(MatchPost).where(MatchPost.id == post_id))
-    post = post_result.scalar_one_or_none()
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found")
-
-    comment_result = await db.execute(
-        select(Comment).where(Comment.id == comment_id, Comment.post_id == post_id)
-    )
-    comment = comment_result.scalar_one_or_none()
-    if not comment:
-        raise HTTPException(status_code=404, detail="Comment not found")
-
-    role = _v(current_user.role)
-    if comment.user_id != current_user.id and post.user_id != current_user.id and role != "platform_admin":
-        raise HTTPException(status_code=403, detail="No permission to delete this comment")
-
-    comment.is_deleted = True
-    return {"msg": "ok"}
-
-
-def _comment_to_brief(comment: Comment, nickname: str | None, avatar: str | None) -> CommentBrief:
-    display_content = comment.content if not comment.is_deleted else "该评论已删除"
-    return CommentBrief(
-        id=comment.id,
-        post_id=comment.post_id,
-        user_id=comment.user_id,
-        user_nickname=nickname or _fallback_nickname(comment.user_id, None),
-        user_avatar=avatar,
-        content=display_content,
-        parent_id=comment.parent_id,
-        is_deleted=comment.is_deleted,
-        created_at=comment.created_at,
-    )

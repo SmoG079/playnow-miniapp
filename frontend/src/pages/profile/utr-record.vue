@@ -130,7 +130,7 @@ onPullDownRefresh(() => load().finally(() => uni.stopPullDownRefresh()));
 <template>
   <AppShell><view class="utr-page"><MainHeader back title="我的 UTR 战绩" :context="false" />
     <view v-if="loading" class="utr-feedback"><wd-loading color="var(--playnow-brand)" /><text>正在加载战绩…</text></view>
-    <view v-else-if="denied" class="utr-feedback"><wd-icon name="lock" size="38px" color="#71838e" /><text>仅系统管理员可查看</text></view>
+    <view v-else-if="denied" class="utr-feedback"><wd-icon name="lock" size="38px" color="#71838e" /><text>UTR 战绩暂不可用</text></view>
     <view v-else-if="error" class="utr-feedback"><text>{{ error }}</text><wd-button size="small" @click="load">重新加载</wd-button></view>
     <template v-else-if="account">
       <view class="utr-hero">

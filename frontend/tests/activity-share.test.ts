@@ -17,7 +17,7 @@ it("enables both chat and Moments menus", () => {
 });
 
 it("uses the detail route and safe cover without leaking temporary images", () => {
-  expect(activityShare("post",42,"周末约球","wxfile://tmp/cover.jpg")).toMatchObject({title:"周末约球",path:"/pages/common/post-detail?id=42",query:"id=42",imageUrl:"/static/tennis.jpg"});
+  expect(activityShare("post",42,"周末约球","wxfile://tmp/cover.jpg")).toMatchObject({title:"周末约球",path:"/pages/common/post-detail?id=42",query:"id=42",imageUrl:"/static/share-app-avatar.jpg"});
   expect(activityShare("tournament",9,"周末比赛","https://cos.example/cover.jpg").imageUrl).toBe("https://cos.example/cover.jpg");
 });
 

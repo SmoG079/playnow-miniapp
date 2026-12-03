@@ -28,24 +28,25 @@ export interface UtrMatch {
 }
 export const UTR_SOURCE_NOTE = "所有数据（包括世界排名）均来自 UTR 官网。世界排名仅代表所在年龄段在 UTR 系统中按积分排序产生的世界排名，不能严格代表真实水平差异。";
 
-function isUtrTrial() {
+function miniProgramEnvironment() {
   try {
-    return uni.getAccountInfoSync?.()?.miniProgram?.envVersion === "trial";
+    return uni.getAccountInfoSync?.()?.miniProgram?.envVersion;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 export function canAccessUtrRecord(role?: string) {
-  return role === "platform_admin" || isUtrTrial();
+  const env = miniProgramEnvironment();
+  return role === "platform_admin" || (!!role && (env === "trial" || env === "release"));
 }
 
 function utrRecordPath(refresh = false) {
-  return `/users/me/utr-record${refresh ? "/refresh" : ""}${isUtrTrial() ? "?mini_program_env=trial" : ""}`;
+  return `/users/me/utr-record${refresh ? "/refresh" : ""}${miniProgramEnvironment() === "trial" ? "?mini_program_env=trial" : ""}`;
 }
 
 export function getMyUtrMatches(page: number) {
-  const trial = isUtrTrial() ? "&mini_program_env=trial" : "";
+  const trial = miniProgramEnvironment() === "trial" ? "&mini_program_env=trial" : "";
   return request<{ items: UtrMatch[]; total: number; player_name: string | null }>(
     `/users/me/utr-record/matches?page=${page}${trial}`,
   );

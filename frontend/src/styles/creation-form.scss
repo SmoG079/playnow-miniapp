@@ -19,6 +19,7 @@
   .creation-collapse { padding:2px 14px; }
   .creation-collapse :deep(.wd-collapse-item__title) { font-size:15px; }
   .creation-collapse :deep(.wd-collapse-item__body) { padding:0 2px 18px; }
+  .creation-collapse .images { display:flex; gap:8px; flex-wrap:wrap; }
   .creation-section .section-title { margin:0 0 12px; }
   .publish-action { display:flex;flex-direction:column;gap:12px;padding:4px 0; }
   .publish-action { --wot-button-spacing-block:0px; }

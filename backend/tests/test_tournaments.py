@@ -1141,8 +1141,11 @@ async def test_organizer_assignment_controls_contact_reviews_and_published_recor
     await api.admin(db,t,host)
     records=await users.my_activities(kind='tournament',relation='published',phase='all',keyword='',page=1,page_size=20,current_user=host,db=db)
     assert any(item['id']==t.id for item in records.items)
-    contact=await messages.contact(messages.ContactActivity(activity_id=t.id),creator,db)
-    assert contact['peer']['nickname']==host.nickname
+    await register(db,t.id,creator.id)
+    with pytest.raises(HTTPException, match="活动管理方"):
+        await messages.contact(messages.ContactActivity(activity_id=t.id,target_user_id=host.public_id),creator,db)
+    contact=await messages.contact(messages.ContactActivity(activity_id=t.id,target_user_id=creator.public_id),host,db)
+    assert contact['peer']['nickname']==creator.nickname
 
 @pytest.mark.asyncio
 async def test_acceptance_creation_requires_host_permission(db):

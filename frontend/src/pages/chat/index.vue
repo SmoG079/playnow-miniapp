@@ -50,7 +50,7 @@ onReachBottom(()=>{if(more)void load(true);});
     :disabled="!inbox.total || clearingUnread" @click="clearUnread"><view class="broom-icon" aria-hidden="true" /></button>
   </template>
  </MainHeader><view class="content main-content">
-  <view v-if="!session.loggedIn" class="empty-state"><text class="muted">登录后即可与球友私信沟通</text><wd-button @click="session.requireLogin('/pages/chat/index')">登录</wd-button></view>
+  <view v-if="!session.loggedIn" class="empty-state"><text class="muted">登录后可查看活动消息与系统通知</text><wd-button @click="session.requireLogin('/pages/chat/index')">登录</wd-button></view>
   <template v-else>
    <view class="conv-item" @click="openPage('/pages/chat/system')">
     <wd-badge :value="unread" :max="99" :hidden="unread===0" :top="2" :right="2" border><view class="conv-avatar system"><wd-icon name="notification" size="24px" color="#fff" /></view></wd-badge>
@@ -58,10 +58,10 @@ onReachBottom(()=>{if(more)void load(true);});
    </view>
    <view v-for="c in conversations" :key="c.id" class="conv-item direct-conversation" @click="openPage('/pages/chat/conversation?id='+c.id)">
     <wd-badge :value="inbox.unreadFor(c.id)" :max="99" :hidden="inbox.unreadFor(c.id)===0" :top="2" :right="2" border><Photo :src="c.peer.avatar_url" width="46px" height="46px" round /></wd-badge>
-    <view class="conv-body"><view class="row between"><text class="strong peer-name">{{ c.peer.nickname }}</text><text class="muted small">{{ notificationTime(c.last_message_at) }}</text></view><text class="muted line-clamp">{{ c.last_message || '开始聊天' }}</text><text class="conversation-post">{{ c.activity.title }}</text></view>
+    <view class="conv-body"><view class="row between"><text class="strong peer-name">{{ c.peer.nickname }}</text><text class="muted small">{{ notificationTime(c.last_message_at) }}</text></view><text class="muted line-clamp">{{ c.last_message || '查看活动通知' }}</text><text class="conversation-post">{{ c.activity.title }}</text></view>
    </view>
    <view v-if="error" class="list-error"><text>{{ error }}</text><text @click="load()">重试</text></view>
-   <view v-else-if="!conversations.length" class="empty-state message-empty"><wd-icon name="message" size="42px" color="#147553" /><text class="section-title">和球友聊聊下一场球</text><text class="muted">在约球详情点击「发消息」即可联系发起人</text></view>
+   <view v-else-if="!conversations.length" class="empty-state message-empty"><wd-icon name="message" size="42px" color="#147553" /><text class="section-title">暂无活动通知</text><text class="muted">活动管理方发来的通知将在这里显示</text></view>
   </template>
  </view></AppShell>
 </template>

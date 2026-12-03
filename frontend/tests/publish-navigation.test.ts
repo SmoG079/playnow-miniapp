@@ -87,7 +87,7 @@ async function restorePostForm(booking: any = null, now = Date.parse("2026-11-05
   const uni = { getStorageSync: () => booking, removeStorageSync: vi.fn() };
   const context: any = {
     Date: class extends Date { static now() { return now; } },
-    ref: (value: any) => ({ value }), reactive: (value: any) => value, watch: () => {},
+    ref: (value: any) => ({ value }), computed: (fn: () => unknown) => ({ get value() { return fn(); } }), reactive: (value: any) => value, watch: () => {},
     onShow: (fn: any) => { show = fn; }, onHide: () => {}, onUnload: () => {},
     useSession: () => ({ user: { id: "alice" }, requireLogin: () => true, fetchUser: async () => {} }),
     useDiscovery: () => ({ city: "扬州市", ensureCity: async () => {} }), businessDate: () => "2026-10-15",

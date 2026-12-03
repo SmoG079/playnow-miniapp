@@ -24,7 +24,6 @@ await context.route('**/*',async route=>{
   else if(endpoint==='/posts/701')body=post();
   else if(endpoint==='/tournaments/702')body=tournament();
   else if(endpoint.startsWith('/clubs'))body={items:[]};
-  else if(endpoint.endsWith('/comments'))body={items:[]};
   else if(endpoint.endsWith('/unread-count'))body={total:0,system:0,private:0,by_conversation:{}};
   else if(endpoint==='/discovery/cities')body=['上海市'];
   else body={items:[]};

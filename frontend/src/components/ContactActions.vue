@@ -3,21 +3,10 @@ import { ref } from "vue";
 import { request } from "../services/api";
 import { useSession } from "../stores/session";
 
-/**
- * Two ways to reach the other side of an activity: an in-app private
- * conversation and a phone call. Icon-only round buttons keep the rows compact,
- * so the caller can drop them into a list without stealing space from actions.
- *
- * For the host of the activity no peer id is required: the backend falls back
- * to the organiser when `target_user_id` is omitted.
- */
 const props = defineProps<{
   activityId: number;
-  /** Public id of the球友 to message; omit when the viewer is that person. */
   userId?: string | null;
   phone?: string | null;
-  /** The buttons reach the host of this activity rather than a named player. */
-  organizer?: boolean;
   redirect?: string;
   size?: "small" | "large";
 }>();
@@ -33,16 +22,14 @@ function call() {
 }
 
 async function chat() {
-  if (!props.userId && !props.organizer) return;
+  if (!props.userId) return;
   if (!session.requireLogin(props.redirect)) return;
   if (chatting.value) return;
   chatting.value = true;
   try {
-    const data: Record<string, unknown> = { activity_id: props.activityId };
-    if (props.userId) data.target_user_id = props.userId;
     const conversation = await request<{ id: string }>("/messages/conversations", {
       method: "POST",
-      data,
+      data: { activity_id: props.activityId, target_user_id: props.userId },
     });
     uni.navigateTo({ url: "/pages/chat/conversation?id=" + conversation.id });
   } catch (e: any) {
@@ -56,10 +43,10 @@ async function chat() {
 <template>
   <view class="contact-actions">
     <button
-      v-if="userId || organizer"
+      v-if="userId"
       class="contact-action"
       :class="size === 'large' ? 'is-large' : ''"
-      :aria-label="organizer ? '私聊主办方' : '私聊该球友'"
+      aria-label="向报名用户发送通知"
       :disabled="chatting"
       @click.stop="chat"
     >

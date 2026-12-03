@@ -122,12 +122,15 @@ async def test_personal_organizer_contact_uses_activity_conversation(db, monkeyp
     t.club_id, t.contact_phone = None, "13800000000"
     detail = await api.get_tournament(tid, None, db)
     assert detail["contact_phone"] is None and detail["organizer_user_id"] == admin.id
-    c = await messages.contact(messages.ContactActivity(activity_id=tid), await db.get(User, 2), db)
+    await register(db, tid, 2)
+    player = await db.get(User, 2)
+    c = await messages.contact(messages.ContactActivity(activity_id=tid, target_user_id=player.public_id), admin, db)
     assert c["activity"] == {"id": tid, "kind": "tournament", "title": t.title}
     assert "phone" not in c["peer"]
-    # Club-hosted events keep the in-app channel open for players as well.
     t.club_id = 1
-    club_chat = await messages.contact(messages.ContactActivity(activity_id=tid), await db.get(User, 3), db)
+    await register(db, tid, 3)
+    player = await db.get(User, 3)
+    club_chat = await messages.contact(messages.ContactActivity(activity_id=tid, target_user_id=player.public_id), admin, db)
     assert club_chat["activity"] == {"id": tid, "kind": "tournament", "title": t.title}
 
 

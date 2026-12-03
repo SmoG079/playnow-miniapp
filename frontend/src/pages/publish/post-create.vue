@@ -2,7 +2,7 @@
 import ActivityPaymentSelect from "../../components/ActivityPaymentSelect.vue";
 import type { PaymentMethod } from "../../domain/activity-payment";
 import FieldHelp from "../../components/FieldHelp.vue";
-import { reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { onShow, onHide, onUnload } from "@dcloudio/uni-app";
 import { chooseUploadedImages, uploadedImage } from "../../services/media";
 import AppShell from "../../components/AppShell.vue";
@@ -25,6 +25,7 @@ const s = useSession(),
   clubIndex = ref(-1),
   images = ref<string[]>([]);
 const draftReady = ref(false);
+const panels = ref<string[]>([]);
 const today = () => businessDate();
 function postSchedule() {
   const time = activitySchedule(Date.now(), true);
@@ -36,6 +37,7 @@ const defaultForm = () => ({
   location_name: "",
   latitude: null, longitude: null,
   title: "",
+  auto_title: true,
   ...postSchedule(),
   min_players: 2, max_players: 2,
   price: "0",
@@ -48,6 +50,7 @@ const defaultForm = () => ({
   booking_id: null,
 });
 const form = reactive<any>(defaultForm());
+const autoTitle = computed(() => `${form.preferred_date} 网球约球`);
 let initialized = false, completed = false, draftOwner = "";
 function cacheDraft() {
   if (!initialized || completed || !draftOwner || s.user?.id !== draftOwner) return false;
@@ -75,6 +78,7 @@ onShow(async () => {
     const draft = readActivityDraft("post", draftOwner, 0);
     if (draft) {
       Object.assign(form, draft.form); images.value = draft.images || [];
+      if (draft.form.auto_title === undefined && draft.form.title?.trim()) form.auto_title = false;
       choosingVenue.value = !!draft.choosingVenue; venueName.value = draft.venueName || "";
       if (draft.club) { clubs.value = [draft.club]; clubIndex.value = 0; }
     } else form.city = discovery.city;
@@ -151,7 +155,8 @@ async function pickImages() {
 }
 async function submit() {
   if (!draftReady.value || loading.value || coverUploading.value || locationSelecting.value) return;
-  if (!form.title.trim())
+  const title = form.auto_title ? autoTitle.value : form.title.trim();
+  if (!title)
     return uni.showToast({ title: "请输入标题", icon: "none" });
   if (!form.preferred_date || !form.preferred_start || !form.preferred_end)
     return uni.showToast({ title: "请选择日期和时间", icon: "none" });
@@ -179,6 +184,7 @@ async function submit() {
       method: "POST",
       data: {
         ...form,
+        title,
         city: form.city,
         club_id: clubs.value[clubIndex.value]?.id || null,
         venue_id: form.booking_id ? form.venue_id : null,
@@ -210,16 +216,12 @@ function returnToPublish() {
     <MainHeader title="发布约球" back :back-action="returnToPublish" />
     <view class="content publish-content creation-form">
       <view class="post-form">
-        <ActivityCoverUpload v-model="images" :disabled="loading || coverUploading" @busy="coverUploading = $event" />
         <view class="creation-section">
-          <text class="creation-heading">基本信息</text>
-          <text class="field-label">标题 *</text><wd-input v-model="form.title" placeholder="例如：周五下班，一起打双打" :maxlength="40" clearable />
-          <template v-if="clubs.length && !form.booking_id">
-            <text class="field-label">关联俱乐部（可选）</text>
-            <picker :range="['不关联俱乐部', ...clubs.map(club => club.name)]" :value="clubIndex + 1" @change="clubIndex = Number($event.detail.value) - 1"><view class="picker-field">{{ clubs[clubIndex]?.name || '不关联俱乐部' }}</view></picker>
-          </template>
-          <text class="field-label">活动说明</text><wd-textarea v-model="form.description" show-word-limit :maxlength="1000" placeholder="介绍这场球局" />
+          <text class="creation-heading">约球标题</text>
+          <wd-input :model-value="form.auto_title ? autoTitle : form.title" :disabled="form.auto_title" placeholder="输入约球标题" :maxlength="40" @update:model-value="form.title = $event" />
+          <view class="creation-row"><text>自动生成标题</text><wd-switch v-model="form.auto_title" /></view>
         </view>
+        <ActivityCoverUpload v-model="images" :disabled="loading || coverUploading" @busy="coverUploading = $event" />
         <view class="creation-section">
           <text class="creation-heading">时间与地点</text>
           <text class="field-label">日期 *</text><picker mode="date" :start="today()" :value="form.preferred_date" @change="form.preferred_date = $event.detail.value"><view class="picker-field">{{ form.preferred_date }}</view></picker>
@@ -241,9 +243,26 @@ function returnToPublish() {
           <text class="field-label">人均费用（元）</text><wd-input v-model="form.price" type="digit" />
           <view class="creation-row"><view class="field-label">报名需要审核<FieldHelp title="报名审核" content="开启后，报名须经发起人通过；关闭后报名直接生效。" /></view><wd-switch v-model="form.approval_required" /></view>
         </view>
-        <view class="creation-section">
-          <view class="field-label">活动图片<FieldHelp title="活动图片" content="最多上传六张图片，第一张作为封面。点击图片可以移除。" /></view>
-          <view class="image-grid"><Photo v-for="(img,i) in images" :key="img" width="72px" height="72px" :src="img" @click="images.splice(i,1)" /><button class="upload-box" @click="pickImages"><wd-icon name="plus" /></button></view>
+        <view class="creation-section creation-collapse">
+          <wd-collapse v-model="panels">
+            <wd-collapse-item name="details" title="更多基础信息 · 介绍、图片">
+              <view class="field-label">活动介绍</view>
+              <wd-textarea v-model="form.description" show-word-limit :maxlength="1000" placeholder="填写活动介绍" />
+              <template v-if="clubs.length && !form.booking_id">
+                <text class="field-label">关联俱乐部</text>
+                <picker :range="['不关联俱乐部', ...clubs.map(club => club.name)]" :value="clubIndex + 1" @change="clubIndex = Number($event.detail.value) - 1"><view class="picker-field">{{ clubs[clubIndex]?.name || '不关联俱乐部' }}</view></picker>
+              </template>
+              <view class="field-label">图片 {{ images.length }}/6 · 首张为封面</view>
+              <view class="images">
+                <view v-for="(image, index) in images" :key="image">
+                  <Photo :src="image" width="90px" height="90px" />
+                  <wd-button size="small" variant="plain" @click="images.splice(index, 1)">移除</wd-button>
+                  <wd-button v-if="index" size="small" variant="plain" @click="images.unshift(...images.splice(index, 1))">设封面</wd-button>
+                </view>
+              </view>
+              <wd-button v-if="images.length < 6" variant="plain" @click="pickImages">添加图片</wd-button>
+            </wd-collapse-item>
+          </wd-collapse>
         </view>
         <view class="publish-action">
           <wd-button block variant="plain" :disabled="loading || coverUploading || locationSelecting" @click="saveDraft">保存草稿</wd-button>

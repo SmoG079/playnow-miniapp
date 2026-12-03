@@ -87,10 +87,7 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
         assert (await client.get(path, headers=headers, params=trial)).status_code == 403
         monkeypatch.setattr(settings, "UTR_ENABLED", True)
         assert (await client.get(path, params=trial)).status_code == 401
-        for env in ("", "release", "develop"):
-            params = {"mini_program_env": env}
-            assert (await client.get(path, headers=headers, params=params)).status_code == 403
-            assert (await client.post(path + "/refresh", headers=headers, params=params)).status_code == 403
+        assert (await client.get(path, headers=headers)).status_code == 200
         before = await client.get(path, headers=headers, params=trial)
         assert before.status_code == 200 and before.json()["rating"] == 3.0
         estimated = await client.post(path + "/refresh", headers=headers, params=trial)
@@ -102,7 +99,7 @@ async def test_trial_user_can_read_and_refresh_only_their_record(db, monkeypatch
         assert cached.json()["rating_range"] == "1.0–3.0"
         assert (await db.get(UtrConnection, "2")).player_name == "NEW PLAYER"
         BoundClient.profile.update(rating=3.17, rating_range=None, played=5, won=1, lost=4)
-        refreshed = await client.post(path + "/refresh", headers=headers, params=trial)
+        refreshed = await client.post(path + "/refresh", headers=headers)
         assert refreshed.status_code == 200 and refreshed.json()["rating"] == 3.17
         assert refreshed.json()["rating_range"] is None
         assert refreshed.json()["matches_played"] == 5

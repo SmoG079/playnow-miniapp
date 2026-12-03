@@ -28,12 +28,10 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 async def get_utr_record_user(
     current_user: User = Depends(get_current_user),
-    mini_program_env: str = Query(""),
 ) -> User:
-    # The client environment is a rollout signal. The authenticated user ID scopes all data access.
-    if _v(current_user.role) == "platform_admin" or (mini_program_env == "trial" and get_settings().UTR_ENABLED):
+    if _v(current_user.role) == "platform_admin" or get_settings().UTR_ENABLED:
         return current_user
-    raise HTTPException(403, "当前版本仅系统管理员可查看 UTR 战绩")
+    raise HTTPException(403, "UTR 战绩暂未开放")
 
 
 @router.get("/me/utr-record", response_model=UserUtrRecordResponse)

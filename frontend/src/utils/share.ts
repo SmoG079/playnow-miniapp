@@ -10,8 +10,10 @@ export function enableActivitySharing(timeline = true) {
   // #endif
 }
 
+export const DEFAULT_ACTIVITY_COVER = "/static/share-app-avatar.jpg";
+
 export function homeShare() {
-  return { title: "e球有约 · 网球约球与赛事报名", path: "/pages/home/index", imageUrl: "/static/share-app-avatar.jpg" };
+  return { title: "e球有约 · 网球约球与赛事报名", path: "/pages/home/index", imageUrl: DEFAULT_ACTIVITY_COVER };
 }
 
 declare const wx: {
@@ -63,9 +65,9 @@ export function chatShare<T extends { imageUrl: string }>(share: T, fit: "cover"
   return { ...share, promise };
 }
 
-function shareCover(image?: string) {
+function shareCover(image?: string, fallback = "/static/tennis.jpg") {
   return image && /^https:\/\//i.test(image) && !/^https:\/\/(tmp|usr|localhost|127\.0\.0\.1)([/:]|$)/i.test(image)
-    ? image : "/static/tennis.jpg";
+    ? image : fallback;
 }
 
 export function clubShare(id: number, title?: string, image?: string) {
@@ -79,7 +81,7 @@ export function guideToMiniProgram() {
 
 export function activityShare(kind: "post" | "tournament", id: string | number, title?: string, image?: string, invite?: string) {
   const query = `id=${encodeURIComponent(id)}${invite ? "&invite=" + encodeURIComponent(invite) : ""}`;
-  const imageUrl = shareCover(image);
+  const imageUrl = shareCover(image, DEFAULT_ACTIVITY_COVER);
   return { title: invite ? `邀请你成为「${title || "网球比赛"}」的搭档` : title || (kind === "post" ? "一起约球" : "网球比赛"),
     path: `/pages/common/${kind === "post" ? "post" : "tournament"}-detail?${query}`, query, imageUrl };
 }

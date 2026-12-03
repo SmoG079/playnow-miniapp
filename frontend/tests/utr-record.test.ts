@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { canAccessUtrRecord, utrValue, utrRank, UTR_SOURCE_NOTE } from "../src/services/utr-record";
 afterEach(() => vi.unstubAllGlobals());
 
-it.each(["trial", "release", "develop", undefined])("only opens non-admin access in %s trial builds", (envVersion) => {
+it.each(["trial", "release", "develop", undefined])("checks UTR record access for the %s environment", (envVersion) => {
   vi.stubGlobal("uni", { getAccountInfoSync: () => ({ miniProgram: { envVersion } }) });
-  expect(canAccessUtrRecord("user")).toBe(envVersion === "trial");
-  expect(canAccessUtrRecord("club_admin")).toBe(envVersion === "trial");
+  const open = envVersion === "trial" || envVersion === "release";
+  expect(canAccessUtrRecord("user")).toBe(open);
+  expect(canAccessUtrRecord("club_admin")).toBe(open);
+  expect(canAccessUtrRecord()).toBe(false);
   expect(canAccessUtrRecord("platform_admin")).toBe(true);
 });
 describe("UTR record values", () => {

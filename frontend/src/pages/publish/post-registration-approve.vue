@@ -82,8 +82,9 @@ async function refund(r: any) {
   <AppShell back title="报名审核"
     ><view class="content list-content"
       ><text v-if="post" class="page-title compact">{{ post.title }}</text
+      ><text v-if="post && !post.can_manage" class="muted">仅活动管理方可管理报名</text
       ><view
-        v-for="r in post?.registrations || []"
+        v-for="r in (post?.can_manage ? post.registrations : [])"
         :key="r.user_id"
         class="record-card"
         ><view class="registration-person"
@@ -91,7 +92,7 @@ async function refund(r: any) {
           <text class="registration-status" :class="'status-' + r.status">{{ r.payment === 'pending' ? '待线上付款' : statusLabels[r.status] }}</text
           ><ContactActions
             :activity-id="id"
-            :user-id="r.user_id"
+            :user-id="['pending', 'approved'].includes(r.status) ? r.user_id : null"
             :phone="r.user_phone || null"
             :redirect="`/pages/publish/post-registration-approve?postId=${id}`"
           /></view
@@ -121,7 +122,7 @@ async function refund(r: any) {
           ><wd-button size="small" variant="plain" disabled>已退款</wd-button></view
         ></view
       ><wd-empty
-        v-if="post && !post.registrations?.length"
+        v-if="post?.can_manage && !post.registrations?.length"
         tip="暂无报名" /></view
   ></AppShell>
 </template>

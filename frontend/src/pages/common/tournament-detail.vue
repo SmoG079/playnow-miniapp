@@ -20,7 +20,7 @@ import { sharedActivityId } from "../../services/activity-sharing";
 import ActivityFacts from "../../components/ActivityFacts.vue";
 import { cardSchedule } from "../../domain/activity-card";
 import ActivityShare from "../../components/ActivityShare.vue";
-import { activityShare, chatShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
+import { activityShare, chatShare, DEFAULT_ACTIVITY_COVER, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
 import AppShell from "../../components/AppShell.vue";
 import ClubJoinCard from "../../components/ClubJoinCard.vue";
 import ContactActions from "../../components/ContactActions.vue";
@@ -741,14 +741,14 @@ async function saveTieRanking(group: number, teamIds: number[]) {
       >
         <swiper-item v-for="(image, index) in galleryImages" :key="image">
           <button class="gallery-photo" :aria-label="'查看第 ' + (index + 1) + ' 张赛事图片'" @click="previewGallery(image)">
-            <Photo :src="image" fallback="/static/tennis.jpg" />
+            <Photo :src="image" :fallback="DEFAULT_ACTIVITY_COVER" />
             <text class="gallery-preview-label">
               查看图片<template v-if="galleryImages.length > 1"> {{ index + 1 }} / {{ galleryImages.length }}</template>
             </text>
           </button>
         </swiper-item>
       </swiper>
-      <Photo v-else width="100%" height="230px" fallback="/static/tennis.jpg" />
+      <Photo v-else width="100%" height="230px" :src="DEFAULT_ACTIVITY_COVER" mode="aspectFit" />
       <view class="content tournament-content"
         ><text class="page-title">{{ t.title }}</text
         ><view class="activity-meta">
@@ -829,7 +829,6 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                     ><text class="organizer-type">{{ t.club_id ? '赛事主办' : '活动发起人' }}</text></view
                   ><ContactActions
                     v-if="!viewerIsOrganizer"
-                    organizer
                     size="large"
                     :activity-id="Number(t.id)"
                     :phone="t.organizer_phone || (t.club_id ? t.contact_phone : null)"
@@ -1078,7 +1077,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                 <ContactActions
                   v-if="registrationContactId(r) !== s.user?.id"
                   :activity-id="Number(t.id)"
-                  :user-id="registrationContactId(r)"
+                  :user-id="!['cancelled', 'expired'].includes(r.admission || '') && r.status !== 'cancelled' && r.approval !== 'rejected' ? registrationContactId(r) : null"
                   :phone="r.user_phone || null"
                   :redirect="`/pages/common/tournament-detail?id=${id}`"
                 />

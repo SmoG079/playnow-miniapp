@@ -16,17 +16,13 @@ describe("contact actions", () => {
   });
 
   it("keeps an accessible name for both icon buttons", () => {
-    expect(contact).toContain("私聊主办方");
-    expect(contact).toContain("私聊该球友");
+    expect(contact).toContain("向报名用户发送通知");
     expect(contact).toContain('aria-label="拨打电话"');
   });
 
-  it("reaches the organiser without needing their public id", () => {
-    // The chat button stays visible for the host, and target_user_id is only
-    // sent when a specific player is addressed — the backend falls back to the
-    // organiser otherwise.
-    expect(contact).toMatch(/v-if="userId \|\| organizer"/);
-    expect(contact).toContain('if (props.userId) data.target_user_id = props.userId;');
+  it("requires a selected participant to open a conversation", () => {
+    expect(contact).toContain('v-if="userId"');
+    expect(contact).toContain('target_user_id: props.userId');
   });
 
   it("sits under the admission badge instead of the action row", () => {
@@ -34,8 +30,10 @@ describe("contact actions", () => {
     expect(tournament).toMatch(/\.registration-side\{[^}]*flex-direction:column/);
   });
 
-  it("shows both buttons on the organiser card of a tournament", () => {
-    expect(tournament).toMatch(/<ContactActions\s+v-if="!viewerIsOrganizer"\s+organizer/);
+  it("only provides a phone action on the organiser card of a tournament", () => {
+    const card = tournament.match(/<ContactActions\s+v-if="!viewerIsOrganizer"[\s\S]*?\/>/)?.[0];
+    expect(card).toBeDefined();
+    expect(card).not.toContain(":user-id");
     expect(tournament).toContain('t.organizer_phone || (t.club_id ? t.contact_phone : null)');
   });
 
@@ -47,7 +45,9 @@ describe("contact actions", () => {
     expect(tournament).toMatch(/typeof current\.organizer_user_id === "string"/);
   });
 
-  it("shows both buttons on the host card of a post", () => {
-    expect(post).toMatch(/<ContactActions[\s\S]{0,200}?phone="post\.user_phone/);
+  it("only provides a phone action on the host card of a post", () => {
+    const card = post.match(/<ContactActions[\s\S]*?\/>/)?.[0];
+    expect(card).toContain('phone="post.user_phone');
+    expect(card).not.toContain(":user-id");
   });
 });

@@ -34,7 +34,7 @@ export function defaultConfig(): TournamentConfig {
     pairing: null,
     group_count: 1,
     courts: ["1号场地"],
-    match_minutes: 45,
+    match_minutes: 30,
     third_place: false,
     allow_draw: false,
     max_parallel: null,

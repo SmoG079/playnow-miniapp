@@ -597,6 +597,7 @@ class MyPostRegistration(BaseModel):
 
 
 class PostDetail(PostBrief):
+    can_manage: bool = False
     venue_name: Optional[str] = None
     notes: Optional[str]
     description: Optional[str] = None
@@ -647,30 +648,6 @@ class RegisterPostRequest(BaseModel):
 class ReviewRegistrationRequest(BaseModel):
     reason: Optional[str] = Field(None, max_length=256)
     status: str  # approved / rejected
-
-
-# ── Comment ──
-
-class CommentCreate(BaseModel):
-    content: str = Field(..., min_length=1, max_length=512)
-    parent_id: Optional[int] = None
-
-class CommentBrief(BaseModel):
-    id: int
-    post_id: int
-    user_id: PublicUserID
-    user_nickname: Optional[str] = None
-    user_avatar: Optional[str] = None
-    content: str
-    parent_id: Optional[int] = None
-    is_deleted: bool = False
-    created_at: datetime
-    reply_count: int = 0
-    replies: list["CommentBrief"] = []
-
-    class Config:
-        from_attributes = True
-
 
 
 # ── Settlement ──

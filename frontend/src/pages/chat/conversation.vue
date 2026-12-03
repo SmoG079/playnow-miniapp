@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,nextTick,computed,watch} from 'vue';
-import {onLoad,onReady,onShow,onHide,onUnload} from '@dcloudio/uni-app';
+import {onLoad,onShow,onHide,onUnload} from '@dcloudio/uni-app';
 import AppShell from '../../components/AppShell.vue';
 import Photo from '../../components/Photo.vue';
 import {useInbox} from '../../stores/inbox';
@@ -13,19 +13,26 @@ const id=ref(''),conversation=ref<Conversation|null>(null),messages=ref<DirectMe
 const headerHeight=ref(106),keyboardHeight=ref(0);
 const chatHeight=computed(()=>`calc(100vh - ${headerHeight.value}px - ${keyboardHeight.value}px)`);
 const keyboardChange=(e:{height:number})=>{keyboardHeight.value=e.height;void bottom();};
-onReady(()=>{uni.createSelectorQuery().select('.direct-chat').boundingClientRect((rect:any)=>{if(rect?.top>=0)headerHeight.value=rect.top;}).exec();});
+function measureHeader() {
+  uni.createSelectorQuery().select('.direct-chat').boundingClientRect((rect:any)=>{if(rect?.top>=0)headerHeight.value=rect.top;}).exec();
+}
 // H5 has no native keyboard-height subscription; keep the composer usable there.
 onLoad(()=>uni.onKeyboardHeightChange?.(keyboardChange));
 onUnload(()=>uni.offKeyboardHeightChange?.(keyboardChange));
 let visible=false,version=0,polling=false,timer:ReturnType<typeof setTimeout>|undefined;
 let fetchedThrough:number|undefined,acknowledgedThrough=0;
 let pending:{content:string;key:string}|null=null;
-onLoad(q=>{if(q?.peer==='system'){uni.redirectTo({url:'/pages/chat/system'});return;}id.value=String(q?.id||'');});
+onLoad(q=>{id.value=String(q?.id||'');});
 function stop(){visible=false;version++;clearTimeout(timer);}
+function returnToInbox() {
+  stop();
+  conversation.value = null;
+  uni.switchTab({ url: '/pages/chat/index' });
+}
 onHide(stop);onUnload(stop);
-watch(()=>session.user?.id,()=>{
- const wasVisible=visible;stop();conversation.value=null;messages.value=[];input.value='';pending=null;fetchedThrough=undefined;acknowledgedThrough=0;
- if(wasVisible){visible=true;void refresh(true);}
+watch(()=>session.user?.id,(user,previous)=>{
+ if(visible && previous && user !== previous) returnToInbox();
+ else if(visible && user && !previous) void refresh(true);
 });
 async function bottom(){scrollTo.value='';await nextTick();scrollTo.value='message-'+messages.value[messages.value.length-1]?.id;}
 let acknowledging:Promise<void>|undefined;
@@ -48,7 +55,13 @@ async function refresh(initial=false){
   if(!visible||!id.value||!session.user?.id||polling)return;
   const turn=version;polling=true;
   try{
-    if(initial){const data=await getConversation(id.value);if(turn!==version||!visible)return;conversation.value=data;}
+    if(initial){
+      const data=await getConversation(id.value);
+      if(turn!==version||!visible)return;
+      if(!data.can_send){returnToInbox();return;}
+      conversation.value=data;
+      void nextTick(measureHeader);
+    }
     let after=fetchedThrough;
     let batch;
     do{
@@ -61,10 +74,23 @@ async function refresh(initial=false){
     }while(batch.has_more&&batch.items.length);
     error.value='';await acknowledge();
     if(initial||batch.items.length)await bottom();
-  }catch{if(visible&&turn===version)error.value='消息暂时无法加载，可稍后重试';}
+  }catch(cause){
+    if(!visible||turn!==version)return;
+    const status=(cause as {statusCode?:number})?.statusCode;
+    if(!conversation.value || status===403 || status===404){
+      returnToInbox();
+      if(status!==403 && status!==404)uni.showToast({title:'暂时无法打开活动通知',icon:'none'});
+      return;
+    }
+    error.value='消息暂时无法加载，可稍后重试';
+  }
   finally{polling=false;if(visible){clearTimeout(timer);if(turn!==version)void refresh(!conversation.value);else timer=setTimeout(()=>void refresh(!conversation.value),5000);}}
 }
-onShow(()=>{visible=true;if(!session.requireLogin('/pages/chat/conversation?id='+id.value))return;void refresh(!conversation.value);});
+onShow(()=>{
+  if(!/^[a-f0-9]{32}$/.test(id.value)||!session.loggedIn){returnToInbox();return;}
+  visible=true;
+  void refresh(!conversation.value);
+});
 async function loadOlder(){
   if(!older.value||loadingOlder.value||!messages.value.length)return;
   const turn=version;loadingOlder.value=true;
@@ -72,7 +98,7 @@ async function loadOlder(){
   catch{error.value='历史消息加载失败，请重试';}finally{loadingOlder.value=false;}
 }
 async function send(){
-  const content=input.value.trim();if(!content||sending.value||!conversation.value)return;
+  const content=input.value.trim();if(!content||sending.value||!conversation.value?.can_send)return;
   if(!pending||pending.content!==content)pending={content,key:newMessageKey()};
   sending.value=true;const turn=version;
   try{
@@ -84,19 +110,19 @@ async function send(){
 }
 </script>
 <template>
-  <AppShell back flush :title="conversation?.peer.nickname || '私信'">
+  <AppShell v-if="conversation" back flush :title="conversation.peer.nickname || '活动通知'">
     <view class="direct-chat" :style="{height:chatHeight,paddingBottom:keyboardHeight?'0':'env(safe-area-inset-bottom)'}">
       <view v-if="conversation" class="post-context" @click="openPage('/pages/common/'+(conversation.activity.kind === 'post' ? 'post' : 'tournament')+'-detail?id='+conversation.activity.id)"><wd-icon name="user-group" size="17px" /><text>关于：{{ conversation.activity.title }}</text><wd-icon name="arrow-right" size="12px" /></view>
       <scroll-view scroll-y class="message-history" :scroll-into-view="scrollTo" @scrolltoupper="loadOlder">
         <view v-if="older" class="older-action" @click="loadOlder">{{ loadingOlder?'加载中…':'查看更早消息' }}</view>
-        <view v-if="conversation&&!messages.length" class="start-hint">给发起人发条消息，聊聊这场球局</view>
+        <view v-if="conversation&&!messages.length" class="start-hint">发送与本场活动有关的通知</view>
         <view v-for="m in messages" :id="'message-'+m.id" :key="m.id" class="direct-row" :class="{mine:m.is_mine}">
           <Photo v-if="!m.is_mine" :src="conversation?.peer.avatar_url" width="32px" height="32px" round />
           <view class="direct-message"><text class="message-content">{{ m.content }}</text><text class="message-time">{{ notificationTime(m.created_at) }}</text></view>
         </view>
       </scroll-view>
-      <view v-if="error" class="chat-error"><text>{{ error }}</text><text v-if="!sending" @click="refresh(!conversation)">刷新</text></view>
-      <view class="message-composer"><wd-textarea v-model="input" :maxlength="2000" :disabled="sending" compact auto-height :adjust-position="false" :show-confirm-bar="false" confirm-type="send" placeholder="发消息给球友…" @confirm="send" /><wd-button size="small" :loading="sending" :disabled="!input.trim()||!conversation" @click="send">发送</wd-button></view>
+      <view v-if="error" class="chat-error"><text>{{ error }}</text><text v-if="!sending && id" @click="refresh(!conversation)">刷新</text></view>
+      <view v-if="conversation?.can_send" class="message-composer"><wd-textarea v-model="input" :maxlength="2000" :disabled="sending" compact auto-height :adjust-position="false" :show-confirm-bar="false" confirm-type="send" placeholder="输入通知或回复…" @confirm="send" /><wd-button size="small" :loading="sending" :disabled="!input.trim()||!conversation" @click="send">发送</wd-button></view>
     </view>
   </AppShell>
 </template>

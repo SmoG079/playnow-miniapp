@@ -93,7 +93,7 @@ const form = reactive({
   city: discovery.city,
   latitude: null as number | null, longitude: null as number | null,
   title: "",
-  auto_title: false,
+  auto_title: true,
   utr_certified: false,
   ...activitySchedule(),
   entry_fee: "0",
@@ -441,7 +441,7 @@ async function save() {
             <view class="field-label"
               >联系人</view
             ><wd-input v-model="form.contact_name" /><view v-if="clubs[clubIndex]?.id" class="field-label"
-              >联系电话<FieldHelp title="联系主办方" content="俱乐部主办使用电话联系；个人主办通过小程序内私信联系，不公开电话号码。" /></view
+              >联系电话<FieldHelp title="联系主办方" content="俱乐部主办可填写联系电话；个人主办的电话号码不会公开。" /></view
             ><wd-input v-if="clubs[clubIndex]?.id" v-model="form.contact_phone" type="tel" />
             <view class="field-label"
               >图片 {{ images.length }}/6 · 首张为封面</view
@@ -594,8 +594,7 @@ async function save() {
   justify-content: space-between;
   padding: 14px 0;
 }
-.choices,
-.images {
+.choices {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;

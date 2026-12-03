@@ -8,7 +8,7 @@ import { sharedActivityId } from "../../services/activity-sharing";
 import ActivityFacts from "../../components/ActivityFacts.vue";
 import { cardSchedule } from "../../domain/activity-card";
 import ActivityShare from "../../components/ActivityShare.vue";
-import { activityShare, chatShare, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
+import { activityShare, chatShare, DEFAULT_ACTIVITY_COVER, enableActivitySharing, isTimelinePreview, guideToMiniProgram } from "../../utils/share";
 import AppShell from "../../components/AppShell.vue";
 import { request } from "../../services/api";
 import { SUPPORT_PHONE } from "../../config";
@@ -23,10 +23,6 @@ const s = useSession(),
   post = ref<any>(null),
   postFailed = ref(false),
   postLoading = ref(true),
-  commentsFailed = ref(false),
-  comments = ref<any[]>([]),
-  input = ref(""),
-  reply = ref<any>(null),
   busy = ref(false),
   showRegs = ref(false);
 const location = computed(() => postLocation(post.value || {}));
@@ -53,19 +49,10 @@ async function load() {
   postFailed.value = false;
   try {
     post.value = await request(`/posts/${id.value}`);
-    await loadComments();
   } catch (e: any) {
     postFailed.value = true;
   } finally {
     postLoading.value = false;
-  }
-}
-async function loadComments() {
-  commentsFailed.value = false;
-  try {
-    comments.value = (await request<any>(`/posts/${id.value}/comments?page=1&page_size=50`)).items || [];
-  } catch {
-    commentsFailed.value = true;
   }
 }
 onLoad((q) => {
@@ -170,51 +157,17 @@ function action() {
     },
   });
 }
-async function send() {
-  const content = input.value.trim();
-  if (!content || busy.value) return;
-  if (!s.requireLogin(`/pages/common/post-detail?id=${id.value}`)) return;
-  busy.value = true;
-  try {
-    await request(`/posts/${id.value}/comments`, {
-      method: "POST",
-      data: { content, parent_id: reply.value?.id || null },
-    });
-    input.value = "";
-    reply.value = null;
-    comments.value =
-      (await request<any>(`/posts/${id.value}/comments?page=1&page_size=50`))
-        .items || [];
-  } finally {
-    busy.value = false;
-  }
-}
-function remove(c: any) {
-  if (c.user_id !== s.user?.id && !owner.value) return;
-  uni.showModal({
-    title: "删除评论",
-    content: "确定删除这条评论吗？",
-    success: async (r) => {
-      if (r.confirm) {
-        await request(`/posts/${id.value}/comments/${c.id}`, {
-          method: "DELETE",
-        });
-        load();
-      }
-    },
-  });
-}
 </script>
 <template>
   <AppShell back title="活动详情"
     ><template v-if="post"
-      ><view v-if="post.images?.length" class="detail-photo"
+      ><view class="detail-photo"
         ><Photo
           width="100%"
           height="100%"
-          :src="post.images[0]"
-          fallback="/static/tennis.jpg"
-          mode="aspectFill" /></view
+          :src="post.images?.[0] || DEFAULT_ACTIVITY_COVER"
+          :fallback="DEFAULT_ACTIVITY_COVER"
+          :mode="post.images?.length ? 'aspectFill' : 'aspectFit'" /></view
       ><view class="content detail-content"
         ><view v-if="postFailed" class="row between section-head">
           <text class="muted small">刷新失败，当前显示上次加载的内容</text>
@@ -258,34 +211,9 @@ function remove(c: any) {
           ><ContactActions
             size="large"
             :activity-id="Number(id)"
-            :user-id="post.user_id !== s.user?.id ? post.user_id : null"
             :phone="post.user_phone || null"
             :redirect="`/pages/common/post-detail?id=${id}`"
           /></view
-        ><view class="section-head"
-          ><text class="section-title">评论</text></view
-        ><view v-if="commentsFailed" class="row between">
-          <text class="muted small">评论加载失败</text>
-          <wd-button size="small" variant="text" @click="loadComments">重试</wd-button>
-        </view><view
-          v-for="c in comments"
-          :key="c.id"
-          class="comment"
-          @longpress="remove(c)"
-          @click="reply = { id: c.id, nickname: c.user_nickname }"
-          ><text class="strong">{{ c.user_nickname || "球友" }}</text
-          ><text v-if="c.reply_to_nickname" class="muted small">
-            回复 {{ c.reply_to_nickname }}</text
-          ><text class="body-copy">{{ c.content }}</text></view
-        ><text v-if="reply" class="muted small"
-          >回复 {{ reply.nickname }}
-          <text class="link" @click.stop="reply = null">取消</text></text
-        ><view class="comment-input"
-          ><view class="comment-field">
-            <wd-input v-model="input" :placeholder="reply ? '回复 ' + reply.nickname : '说点什么…'" />
-          </view><wd-button size="small" :loading="busy" @click="send"
-            >发送</wd-button
-          ></view
         ></view
       ><view class="fixed-action"
         ><view
@@ -316,9 +244,9 @@ function remove(c: any) {
               <text class="participant-fullname">{{ person.nickname }}</text>
               <text class="participant-status" :class="{ 'is-organizer': person.organizer }">{{ person.organizer ? '发起人' : '已报名' }}</text>
               <ContactActions
-                v-if="!person.organizer && (owner || person.phone)"
+                v-if="!person.organizer && person.id !== s.user?.id && (post.can_manage || person.phone)"
                 :activity-id="Number(id)"
-                :user-id="person.id"
+                :user-id="post.can_manage ? person.id : null"
                 :phone="person.phone"
                 :redirect="`/pages/common/post-detail?id=${id}`"
               />
@@ -337,14 +265,6 @@ function remove(c: any) {
 
 <style scoped>
 .detail-content { padding-bottom: calc(140px + env(safe-area-inset-bottom)); }
-.comment-field {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  background: var(--playnow-surface);
-  border: 1px solid var(--playnow-card-border);
-  border-radius: var(--playnow-field-radius);
-}
 .payment-notice{display:flex;flex-direction:column;gap:6px;margin:12px 0;font-size:13px;color:#69756c;line-height:22px}
 
 .fixed-action > .registration-actions{display:flex;flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}

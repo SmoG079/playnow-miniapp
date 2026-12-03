@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saveTournamentDraft, readTournamentDraft, clearTournamentDraft } from "../src/services/tournament-draft";
+import { saveActivityDraft } from "../src/services/activity-draft";
 import { returnToActivityForm } from "../src/utils/navigation";
 describe("tournament form continuity", () => {
   const storage = new Map<string, any>();
@@ -27,5 +28,16 @@ describe("tournament form continuity", () => {
     saveTournamentDraft("owner",2,{form:{title:"edit"}});
     clearTournamentDraft("owner",0);expect(readTournamentDraft("owner",0)).toBeNull();
     expect(readTournamentDraft("owner",2).form.title).toBe("edit");vi.useRealTimers();
+  });
+  it("opens the title switch for older untitled drafts and preserves explicit title choices", () => {
+    const untitled = { form: { title: "", auto_title: false } };
+    saveActivityDraft("tournament", "owner", 0, untitled);
+    expect(readTournamentDraft("owner", 0).form.auto_title).toBe(true);
+    saveActivityDraft("tournament", "owner", 0, { form: { title: "自定义比赛", auto_title: false } });
+    expect(readTournamentDraft("owner", 0).form.auto_title).toBe(false);
+    saveActivityDraft("tournament", "owner", 2, untitled);
+    expect(readTournamentDraft("owner", 2).form.auto_title).toBe(false);
+    saveTournamentDraft("owner", 0, untitled);
+    expect(readTournamentDraft("owner", 0).form.auto_title).toBe(false);
   });
 });

@@ -39,21 +39,23 @@ def test_invalid_post_edits_are_rejected_before_database(payload):
 
 
 @pytest.mark.asyncio
-async def test_comment_total_covers_all_pages_without_counting_replies(db):
+async def test_public_comment_routes_are_removed_and_history_stays_in_storage(db):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
     from app.models.models import Comment
-    from datetime import datetime
     owner = await db.get(User, 2)
     post = await posts.create_post(PostCreate(**POST), owner, db)
-    comments = [Comment(post_id=post.id, user_id=owner.id, content=f"评论{i}",
-                        created_at=datetime(TEST_YEAR, 10, 8)) for i in range(23)]
-    db.add_all(comments)
+    comment = Comment(post_id=post.id, user_id=owner.id, content="历史评论")
+    db.add(comment)
     await db.flush()
-    db.add(Comment(post_id=post.id, user_id=owner.id, content="回复", parent_id=comments[0].id))
-    first = await posts.list_comments(post.id, 1, 20, db)
-    second = await posts.list_comments(post.id, 2, 20, db)
-    assert first.total == second.total == 23
-    assert len(first.items) == 20 and len(second.items) == 3
-    assert len({c.id for c in first.items + second.items}) == 23
+    app = FastAPI()
+    app.include_router(posts.router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://isolated") as client:
+        path = f"/posts/{post.id}/comments"
+        assert (await client.get(path)).status_code == 404
+        assert (await client.post(path, json={"content": "回复", "parent_id": comment.id})).status_code == 404
+        assert (await client.delete(f"{path}/{comment.id}")).status_code == 404
+    assert (await db.get(Comment, comment.id)).content == "历史评论"
 
 @pytest.mark.parametrize("schema,data,field", [(PostCreate,POST,f) for f in ("title","preferred_date","preferred_start","preferred_end","max_players")]+[(TournamentCreate,TOURNAMENT,f) for f in ("title","start_time","end_time","max_participants","address")])
 @pytest.mark.parametrize("missing", [True, False])
