@@ -91,7 +91,7 @@ const organizerPublicId = computed<string | null>(() => {
 const viewerIsOrganizer = computed(
   () => !!organizerPublicId.value && organizerPublicId.value === s.user?.id,
 );
-/** Public id used to open a chat with a registered player. */
+/** Public ID of the registered player receiving the activity notification. */
 function registrationContactId(r: Registration) {
   if (r.user_public_id) return r.user_public_id;
   return typeof r.user_id === "string" ? r.user_id : null;

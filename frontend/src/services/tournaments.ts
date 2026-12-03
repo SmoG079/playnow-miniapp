@@ -77,7 +77,7 @@ export interface Match {
 export interface Registration {
   checked_in_at?: string | null;
   user_ntrp_level?: number | null;
-  /** Public identifier used to start an in-app conversation. */
+  /** Registered player's public identifier for activity notifications. */
   user_public_id?: string;
   /** Only returned to the organiser, club admin or platform admin. */
   user_phone?: string | null;
@@ -109,7 +109,7 @@ export interface Tournament {
   organizer_nickname?: string | null;
   organizer_avatar?: string | null;
   club_avatar?: string | null;
-  /** Public identifier used to start an in-app conversation. */
+  /** Organizer's public identifier. */
   organizer_public_id?: string | null;
   /** Only returned to signed-in viewers. */
   organizer_phone?: string | null;

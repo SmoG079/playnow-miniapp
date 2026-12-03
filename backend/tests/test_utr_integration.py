@@ -86,6 +86,52 @@ def test_reporting_recovers_a_new_receipt_with_a_changed_upstream_date(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_certifying_an_existing_tournament_keeps_unbound_scores_local(db, enable_utr, monkeypatch):
+    tid, owner = await event(db, 2, TournamentConfig(discipline="singles"))
+    monkeypatch.setattr(get_settings(), "UTR_ALERT_USER_PUBLIC_ID", owner.public_id)
+    registrations = {}
+    for user_id in ("2", "3"):
+        entry = await register(db, tid, user_id)
+        registrations[user_id] = await db.get(TournamentRegistration, entry["registration_id"])
+        assert registrations[user_id].utr_player_id is None
+    db.add(UtrConnection(user_id="2", player_id="102", member_id="202", cookies=b"test"))
+    (await db.get(Tournament, tid)).utr_certified = True
+    await db.commit()
+
+    await tournaments.close_registration(tid, owner, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="certified-after-registration", publish=True), owner, db)
+    match, = (await tournaments.get_tournament(tid, owner, db))["matches"]
+    result = ResultCommand(expected_version=1, winner_id=match["team_a_id"], score="4:2")
+    assert await tournaments.record_result(tid, match["id"], result, owner, db) == {
+        "msg": "ok", "utr_sync": "local_only",
+    }
+    await db.commit()
+    saved_match, = (await tournaments.get_tournament(tid, owner, db))["matches"]
+    assert saved_match["score"] == "4:2" and saved_match["status"] == "completed"
+    assert await db.get(UtrScoreJob, match["id"]) is None
+    assert registrations["2"].utr_player_id == "102"
+    assert registrations["3"].utr_player_id is None
+    alert = await db.scalar(select(Notification).where(
+        Notification.ref_id == tid, Notification.ref_type == "utr_score",
+    ))
+    assert alert.user_id == owner.id
+
+    db.add(UtrConnection(user_id="3", player_id="103", member_id="203", cookies=b"test"))
+    await db.commit()
+    result = result.model_copy(update={"reason": "补齐 UTR 绑定"})
+    assert await tournaments.record_result(tid, match["id"], result, owner, db) == {
+        "msg": "ok", "utr_sync": "draft",
+    }
+    await db.commit()
+    job = await db.get(UtrScoreJob, match["id"])
+    assert {player["user_id"]: player["player_id"] for player in job.participants.values()} == {
+        "2": "102", "3": "103",
+    }
+    assert registrations["3"].utr_player_id == "103"
+    assert job.status == "draft" and not await utr_scores.process_next(db)
+
+
+@pytest.mark.asyncio
 async def test_participant_reports_once_then_opponent_accepts_automatically(db, enable_utr, monkeypatch):
     from app.services.utr_website import _results
 

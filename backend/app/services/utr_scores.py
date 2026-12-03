@@ -98,6 +98,16 @@ async def prepare_score(db, event, draw, match, req, score):
                TournamentTeamMember.team_id.in_([team for team, _ in sides]))
         .order_by(TournamentTeamMember.id)
     )).all()
+    # A tournament certified after registration can have players without a saved UTR ID.
+    missing_ids = {reg.user_id for _, reg in rows if not reg.utr_player_id}
+    if missing_ids:
+        bindings = (await db.execute(select(UtrConnection.user_id, UtrConnection.player_id)
+            .where(UtrConnection.user_id.in_(missing_ids)))).all()
+        player_ids = dict(bindings)
+        for _, reg in rows:
+            if not reg.utr_player_id and reg.user_id in player_ids:
+                reg.utr_player_id = player_ids[reg.user_id]
+
     participants = {}
     team_type = "S" if (event.config or {}).get("discipline") == "singles" else "D"
     count = 1 if team_type == "S" else 2
@@ -106,7 +116,7 @@ async def prepare_score(db, event, draw, match, req, score):
         if len(team_regs) != count or any(not r.utr_player_id for r in team_regs):
             if job:
                 await db.delete(job)
-            await utr_alerts.notify(db, "比分提交", "对阵选手缺少报名时绑定的 UTR 球员档案",
+            await utr_alerts.notify(db, "比分提交", "对阵选手缺少已绑定的 UTR 球员档案",
                                     tournament_id=event.id, match_id=match.id)
             return "local_only"
         for index, reg in enumerate(team_regs, 1):
