@@ -460,7 +460,7 @@ async function save() {
         <template #default="{ value }">
           <view class="format-field">
             <view class="format-field-label">赛制 *
-              <button class="format-help" aria-label="查看赛制介绍" @click.stop="formatGuide = true"><text>?</text></button>
+              <FieldHelp title="赛制" @open="formatGuide = true" />
             </view>
             <view class="format-field-value">{{ value }}<view class="format-chevron" /></view>
           </view>
@@ -487,7 +487,7 @@ async function save() {
          id="required-entry_fee">报名费（每人） *<FieldHelp title="报名费用" content="免费比赛无需付款；付费比赛按每位参赛者收取，可选择组织者线下收款或微信线上支付。" /></view><wd-input v-model="form.entry_fee" type="digit" :disabled="lockFee" />
       <template v-if="!goldSilver">
         <view class="field-label" id="required-group_count">分组数量 *
-          <button class="format-help" aria-label="查看分组数量说明" @click="groupCountGuide = true"><text>?</text></button>
+          <FieldHelp title="分组数量" @open="groupCountGuide = true" />
         </view>
         <wd-input v-model="cfg.group_count" type="number" />
       </template><view
@@ -693,14 +693,10 @@ async function save() {
 
 <style scoped>
 .format-field { display:flex; align-items:center; justify-content:space-between; min-height:60px; border-bottom:1px solid #edf1ee; }
-.format-field-label,.format-field-value { display:flex; align-items:center; gap:8px; font-size:14px; }
+.format-field-label,.format-field-value { display:flex; align-items:center; font-size:14px; }
 .format-field-label { color:#385444; font-weight:600; }
-.format-field-value { color:var(--playnow-text); }
+.format-field-value { gap:8px; color:var(--playnow-text); }
 .format-chevron { width:7px; height:7px; margin-right:4px; border-top:1px solid #617268; border-right:1px solid #617268; transform:rotate(45deg); }
-.format-help { display:flex; align-items:center; justify-content:center; width:37px; height:44px; padding:0; margin:0 0 0 -3px; color:var(--playnow-brand); font-size:15px; font-weight:650; background:transparent; position:relative; z-index:1; }
-.format-help::after { border:0; }
-.format-help text { display:flex; align-items:center; justify-content:center; width:16px; height:16px; border:1px solid #9ebfaf; border-radius:50%; font-size:12px; line-height:16px; }
-#required-group_count .format-help { margin:-8px 0; }
 .group-help-intro { display:block; font-size:14px; line-height:23px; color:#42574b; }
 .group-example { margin:14px 0 12px; padding:11px; background:#f5f7f6; border:1px solid #e1e7e3; border-radius:12px; text-align:center; }
 .example-total { display:block; margin-bottom:8px; font-size:13px; font-weight:650; }
