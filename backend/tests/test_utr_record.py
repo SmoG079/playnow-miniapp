@@ -170,7 +170,17 @@ def test_invalid_source_payloads_cannot_silently_replace_values():
     assert empty.rating is None and empty.wins is None and empty.age_group is None
 
 
-def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
+@pytest.mark.parametrize(("overview", "rank", "rank_label"), [
+    (None, None, None),
+    ({"sports": []}, None, None),
+    ({"sports": [{"sportKey": "tennis"}]}, None, None),
+    ({"sports": [{"sportKey": "tennis", "rank": None}]}, None, None),
+    ({"sports": [{
+        "sportKey": "tennis", "matches": {"played": 3, "won": 0, "lost": 3},
+        "rank": {"value": 100, "label": "World Activity Rank: Ages 22-29"},
+    }]}, 100, "World Activity Rank: Ages 22-29"),
+])
+def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch, overview, rank, rank_label):
     from app.services.utr_website.client import UTR
 
     upstream = {
@@ -182,10 +192,7 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
         },
         "/v4/player/{player_id}/results?year=2026&sportTypeId=1&type=s": {"wins": 1, "losses": 4},
         "/v4/player/{player_id}/results?year=2025&sportTypeId=1&type=d": {"wins": 2, "losses": 0},
-        "/stats/volumetric/v1/Player/{player_id}/overview": {"data": {"sports": [{
-            "sportKey": "tennis", "matches": {"played": 3, "won": 0, "lost": 3},
-            "rank": {"value": 100, "label": "World Activity Rank: Ages 22-29"},
-        }]}},
+        "/stats/volumetric/v1/Player/{player_id}/overview": {"data": overview},
     }
     with UTR() as client:
         client._account = {"player_id": 1, "member_id": 2}
@@ -193,7 +200,7 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch):
         assert client.get_profile() == {
             "player_id": 1, "member_id": 2, "rating": 3.17, "rating_range": None,
             "played": 7, "won": 3, "lost": 4,
-            "activity_rank": 100, "activity_rank_label": "World Activity Rank: Ages 22-29",
+            "activity_rank": rank, "activity_rank_label": rank_label,
         }
 
 

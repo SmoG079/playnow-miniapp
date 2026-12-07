@@ -350,11 +350,11 @@ class UTR(RegistrationMixin):
         try:
             overview = body["data"]
             sports = [] if overview is None else [s for s in overview["sports"] if s["sportKey"] == "tennis"]
-            if not sports and played == 0:
+            if not sports:
                 rank = None
             else:
                 (sport,) = sports
-                rank = sport["rank"]
+                rank = sport.get("rank")
             rank_value, rank_label = (None, None) if rank is None else (rank["value"], rank["label"])
         except (KeyError, TypeError, ValueError):
             raise UTRError("UTR 活跃度概览未返回有效的网球排名") from None
