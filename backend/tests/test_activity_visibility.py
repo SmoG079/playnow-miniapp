@@ -72,12 +72,19 @@ def test_exact_start_boundary_shanghai():
     assert post_registration_closed(post,datetime(2026,10,12,16))
 
 @pytest.mark.asyncio
-async def test_public_results_refresh_only_from_published_draw(db):
+@pytest.mark.parametrize("discipline, player_count, pairing, third_place", [
+    ("singles", 2, None, False),
+    ("singles", 4, None, True),
+    ("doubles", 4, "random", False),
+])
+async def test_public_results_refresh_only_from_published_draw(db, discipline, player_count, pairing, third_place):
     from tests.test_tournaments import register
-    from app.models.models import TournamentMatch, TournamentDraw
-    from app.schemas.tournament import DrawCommand, VersionCommand, ResultCommand
-    tid,owner=await event(db,2)
-    for uid in (2,3): await register(db,tid,uid)
+    from app.models.models import TournamentMatch, TournamentDraw, TournamentTeam, TournamentTeamMember
+    from app.schemas.tournament import DrawCommand, TournamentConfig, VersionCommand
+    config = TournamentConfig(discipline=discipline, pairing=pairing, third_place=third_place)
+    tid, owner = await event(db, player_count, config)
+    for uid in range(2, player_count + 2):
+        await register(db, tid, uid)
     await tournaments.close_registration(tid,owner,db)
     await draw_at_cutoff(tid,DrawCommand(idempotency_key='visibility-draw',expected_version=0),owner,db)
     t=await db.get(Tournament,tid);t.city='南京市'
@@ -85,12 +92,29 @@ async def test_public_results_refresh_only_from_published_draw(db):
     assert (await list_activities(activity_type='tournament',**args))['items'][0]['result_summary'] is None
     await tournaments.publish_draw(tid,VersionCommand(expected_version=t.draw_version),owner,db)
     d=await db.scalar(select(TournamentDraw).where(TournamentDraw.tournament_id==tid,TournamentDraw.version==t.published_version))
-    m=await db.scalar(select(TournamentMatch).where(TournamentMatch.draw_id==d.id))
+    matches = (await db.scalars(select(TournamentMatch).where(TournamentMatch.draw_id == d.id))).all()
+    m = max((match for match in matches if match.kind == "knockout"), key=lambda match: match.round_no)
+    if third_place:
+        semifinals = [match for match in matches if match.round_no == 1]
+        m.team_a_id, m.team_b_id = [match.team_a_id for match in semifinals]
+        third = next(match for match in matches if match.kind == "third_place")
+        third.team_a_id, third.team_b_id = [match.team_b_id for match in semifinals]
+        third.score, third.winner_id, third.status = "6:2", third.team_a_id, "completed"
     # Same storage written by the administrator's result endpoint.
     m.score='6:3';m.winner_id=m.team_a_id;m.status='completed';await db.flush()
     t.start_time=datetime.utcnow()-timedelta(minutes=1);await db.flush()
     item=(await list_activities(activity_type='tournament',**args))['items'][0]
     assert item['phase']=='ongoing' and item['result_summary']['score']=='6:3'
-    assert item['result_summary']['winner']
+    if discipline == "singles":
+        expected = await db.scalar(select(User.nickname).join(TournamentTeamMember, TournamentTeamMember.user_id == User.id)
+                                   .where(TournamentTeamMember.team_id == m.winner_id))
+        assert expected.startswith("选手")
+    else:
+        expected = (await db.get(TournamentTeam, m.winner_id)).name
+        assert expected.startswith("队伍")
+    assert item['result_summary']['winner'] == expected
     m.score='6:4';await db.flush()
     assert (await list_activities(activity_type='tournament',**args))['items'][0]['result_summary']['score']=='6:4'
+    records = await users.my_activities(kind="tournament", relation="published", phase="all",
+                                        keyword="", page=1, page_size=20, current_user=owner, db=db)
+    assert records.items[0]["result_summary"]["winner"] == expected

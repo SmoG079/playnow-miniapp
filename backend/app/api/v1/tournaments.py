@@ -301,18 +301,37 @@ async def discovery_items(db,rows,lat=None,lng=None):
     summaries = {}
     published_ids = [t.id for t, *_ in rows if t.published_version]
     if published_ids:
-        split_draw_ids = {t.id for t, *_ in rows if (t.config or {}).get("format") == "gold_silver"}
-        result_rows = (await db.execute(select(TournamentDraw.tournament_id, TournamentMatch, TournamentTeam.name)
+        configs = {t.id: t.config or {} for t, *_ in rows}
+        singles_winners = {}
+        result_rows = (await db.execute(select(TournamentDraw.tournament_id, TournamentDraw.snapshot["config"], TournamentMatch, TournamentTeam.name)
             .join(Tournament, (Tournament.id == TournamentDraw.tournament_id) & (Tournament.published_version == TournamentDraw.version))
             .join(TournamentMatch, TournamentMatch.draw_id == TournamentDraw.id)
             .outerjoin(TournamentTeam, TournamentTeam.id == TournamentMatch.winner_id)
-            .where(TournamentDraw.tournament_id.in_(published_ids), TournamentDraw.published_at.is_not(None), TournamentMatch.status == "completed")
+            .where(TournamentDraw.tournament_id.in_(published_ids), TournamentDraw.published_at.is_not(None),
+                   TournamentMatch.status == "completed", TournamentMatch.kind != "third_place")
             .order_by(TournamentMatch.round_no.desc(), TournamentMatch.position.desc()))).all()
-        for tid, match, winner in result_rows:
-            if tid in split_draw_ids and match.group_no != 4:
+        for tid, draw_config, match, winner in result_rows:
+            config = draw_config or configs[tid]
+            if tid in summaries or (config.get("format") == "gold_silver" and match.group_no != 4):
                 continue
-            if tid not in summaries:
-                summaries[tid] = dict(score=match.score, winner=winner, is_draw=match.is_draw, walkover=match.walkover)
+            discipline = config.get("discipline")
+            if discipline in (None, "singles") and match.winner_id is not None:
+                singles_winners[tid] = match.winner_id
+            if discipline == "singles":
+                winner = None
+            summaries[tid] = dict(score=match.score, winner=winner, is_draw=match.is_draw, walkover=match.walkover)
+        if singles_winners:
+            member = TournamentTeamMember
+            names = dict((await db.execute(
+                select(member.team_id, func.min(User.nickname))
+                .join(User, User.id == member.user_id)
+                .where(member.team_id.in_(singles_winners.values()))
+                .group_by(member.team_id)
+                .having(func.count() == 1)
+            )).all())
+            for tid, team_id in singles_winners.items():
+                if team_id in names:
+                    summaries[tid]["winner"] = names[team_id] or "未设置昵称"
     return [dict(**{**brief(t), **profiles.get(t.id, {}), "city": actual_city, "latitude": clat, "longitude": clng,
          "address": t.address, "contact_name": t.contact_name,
          "config": {key: t.config[key] for key in ('format', 'discipline', 'pairing') if key in t.config} if t.config else None,
