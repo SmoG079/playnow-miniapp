@@ -621,7 +621,8 @@ async def my_tournaments(page: int = Query(1,ge=1),page_size: int = Query(20,ge=
         if provisional:detail.update(teams=detail['participant_preview']['teams'],matches=detail['participant_preview']['matches'])
         items.append(dict(id=t.id,activity_id=t.id,title=t.title,start_time=t.start_time,status=_v(t.status),draw_version=t.published_version,
                           provisional=provisional,registration=detail['my_registration'],teams=detail['teams'],registrations=detail['registrations'],
-                          my_draw=personal_position(detail['teams'],detail['matches'],current_user.id)))
+                          my_draw=personal_position(detail['teams'],detail['matches'],current_user.id,
+                                                    (t.config or {}).get("format") == "gold_silver")))
     return PaginatedResponse(items=items,total=total,page=page,page_size=page_size)
 
 

@@ -195,6 +195,8 @@ async def teams_for(db, d):
 async def rankings(db, d, matches):
     if not d:
         return []
+    if is_gold_silver_draw(d):
+        return engine.gold_silver_results([match_dict(m) for m in matches])[0]
     teams = await teams_for(db, d)
     result = []
     for group in sorted({t["group_no"] for t in teams}):
@@ -251,10 +253,22 @@ async def rankings(db, d, matches):
     return result
 
 
+def is_gold_silver_draw(draw):
+    return bool(draw and ((draw.snapshot or {}).get("config") or {}).get("format") == "gold_silver")
+
+
+def gold_silver_champion(draw, matches):
+    if not is_gold_silver_draw(draw) or not draw.published_at:
+        return None
+    return engine.gold_silver_results([match_dict(m) for m in matches])[1]
+
+
 def overall_rankings(t, draw, matches, ranks):
     if not draw or not draw.published_at or not matches:
         return []
     cfg = (draw.snapshot or {}).get("config") or t.config or {}
+    if cfg.get("format") == "gold_silver":
+        return []
     if cfg.get("format") == "groups_knockout" and draw.stage != "knockout":
         return []
     if any(m.status not in ("completed", "bye") for m in matches):
@@ -287,6 +301,7 @@ async def discovery_items(db,rows,lat=None,lng=None):
     summaries = {}
     published_ids = [t.id for t, *_ in rows if t.published_version]
     if published_ids:
+        split_draw_ids = {t.id for t, *_ in rows if (t.config or {}).get("format") == "gold_silver"}
         result_rows = (await db.execute(select(TournamentDraw.tournament_id, TournamentMatch, TournamentTeam.name)
             .join(Tournament, (Tournament.id == TournamentDraw.tournament_id) & (Tournament.published_version == TournamentDraw.version))
             .join(TournamentMatch, TournamentMatch.draw_id == TournamentDraw.id)
@@ -294,6 +309,8 @@ async def discovery_items(db,rows,lat=None,lng=None):
             .where(TournamentDraw.tournament_id.in_(published_ids), TournamentDraw.published_at.is_not(None), TournamentMatch.status == "completed")
             .order_by(TournamentMatch.round_no.desc(), TournamentMatch.position.desc()))).all()
         for tid, match, winner in result_rows:
+            if tid in split_draw_ids and match.group_no != 4:
+                continue
             if tid not in summaries:
                 summaries[tid] = dict(score=match.score, winner=winner, is_draw=match.is_draw, walkover=match.walkover)
     return [dict(**{**brief(t), **profiles.get(t.id, {}), "city": actual_city, "latitude": clat, "longitude": clng,
@@ -609,6 +626,7 @@ async def get_tournament(
         prepay_enabled=get_settings().WX_PAY_ENABLED,
     )
     data["overall_rankings"] = overall_rankings(t, d, matches, data["rankings"])
+    data["overall_champion_id"] = gold_silver_champion(d, matches)
     entry_teams = await entries.teams(db, t)
     data["entry_teams"] = []
     for team in entry_teams:
@@ -643,7 +661,7 @@ async def get_tournament(
         except ValueError as exc:
             data["draw_block_reason"] = str(exc)
     data["my_draw"] = (
-        engine.personal_position(data["teams"], data["matches"], user.id)
+        engine.personal_position(data["teams"], data["matches"], user.id, is_gold_silver_draw(d))
         if user
         else None
     )
@@ -681,17 +699,12 @@ async def get_tournament(
                 dict(id=p["entry_team_id"], group_no=p["group_no"], name=f"队伍{i}", user_ids=p["user_ids"])
                 for i, p in enumerate(grouped, 1)
             ]
-            preview_matches = []
-            for g in range(1, cfg.group_count + 1):
-                ids = [team["id"] for team in preview_teams if team["group_no"] == g]
-                preview_matches += (
-                    engine.knockout(ids, g, cfg.third_place)
-                    if cfg.format == "knockout"
-                    else engine.round_robin(ids, g)
-                )
+            preview_groups = [[team["id"] for team in preview_teams if team["group_no"] == group]
+                              for group in range(1, cfg.group_count + 1)]
+            preview_matches = engine.build_groups(preview_groups, cfg)
             engine.schedule(preview_matches, cfg, t.start_time)
             data["participant_preview"] = dict(
-                my_draw=engine.personal_position(preview_teams, preview_matches, user.id) if user else None,
+                my_draw=engine.personal_position(preview_teams, preview_matches, user.id, cfg.format == "gold_silver") if user else None,
                 teams=preview_teams,
                 matches=preview_matches,
                 note="临时对阵预览，随报名变化，正式签表以主办方发布为准",
@@ -744,6 +757,7 @@ async def get_draw(
         matches=[dict(match_dict(m), utr_sync=utr_status.get(m.id)) for m in ms],
         rankings=ranks,
         overall_rankings=overall_rankings(t, d, ms, ranks),
+        overall_champion_id=gold_silver_champion(d, ms),
     )
 
 
@@ -1299,14 +1313,9 @@ async def create_draw(
                 [i for i, p in zip(team_ids, players) if p["group_no"] == g]
                 for g in range(1, cfg.group_count + 1)
             ]
-            rows = []
             for g, ids in enumerate(groups, 1):
                 random.Random(seed + str(g)).shuffle(ids)
-                rows += (
-                    engine.knockout(ids, g, cfg.third_place)
-                    if cfg.format == "knockout"
-                    else engine.round_robin(ids, g)
-                )
+            rows = engine.build_groups(groups, cfg)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     for g, ids in enumerate(groups, 1):

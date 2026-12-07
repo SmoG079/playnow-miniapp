@@ -1,5 +1,5 @@
 import { request } from "./api";
-export type TournamentFormat = "knockout" | "round_robin" | "groups_knockout";
+export type TournamentFormat = "knockout" | "round_robin" | "groups_knockout" | "gold_silver";
 export type Discipline = "singles" | "doubles" | "mixed";
 export interface TournamentConfig {
   format: TournamentFormat;
@@ -9,6 +9,7 @@ export interface TournamentConfig {
   courts: string[];
   match_minutes: number;
   third_place: boolean;
+  overall_final?: boolean;
   allow_draw: boolean;
   max_parallel: number | null;
   qualifiers_per_group: number;
@@ -21,7 +22,18 @@ export const formatNames = {
   knockout: "淘汰赛",
   round_robin: "循环赛",
   groups_knockout: "循环接淘汰",
+  gold_silver: "金银组淘汰赛",
 };
+export const formatDescriptions: Record<TournamentFormat, string> = {
+  knockout: "每轮胜者晋级，直到决出冠军。",
+  round_robin: "同组队伍循环交手，按成绩排名。",
+  groups_knockout: "先打小组循环赛，各组排名靠前的队伍进入淘汰赛。",
+  gold_silver: "8 人先打 4 场。胜者进金组，败者进银组，两组各自决出冠亚军。",
+};
+const goldSilverGroupNames = ["首轮", "金组", "银组", "总决赛"];
+export function tournamentGroupName(group: number, goldSilver = false): string {
+  return (goldSilver ? goldSilverGroupNames[group - 1] : undefined) ?? `第 ${group} 组`;
+}
 export const disciplineNames = {
   singles: "单打",
   doubles: "双打",
@@ -187,6 +199,7 @@ export interface Tournament {
     tie_unresolved: boolean;
   }[];
   overall_rankings?: Tournament["rankings"];
+  overall_champion_id?: number | null;
   history: {
     version: number;
     stage: string;
@@ -234,6 +247,8 @@ export function validateConfig(
 ): string | undefined {
   if (!Number.isInteger(people) || people < 2 || people > 128)
     return "人数须为 2–128 的整数";
+  if (c.format === "gold_silver" && (people !== 8 || c.discipline !== "singles" || c.group_count !== 1))
+    return "金银组淘汰赛固定 8 人单打，金银组按首轮结果生成";
   if (c.discipline !== "singles" && people % 2) return "双打人数必须为偶数";
   const teams = people / (c.discipline === "singles" ? 1 : 2);
   if (

@@ -111,6 +111,27 @@ function roundRobin(ids: number[], group: number): Match[] {
   }
   return ms;
 }
+function goldSilver(ids: number[], c: TournamentConfig): Match[] {
+  const matches = knockout(ids, 1, false).slice(0, 4);
+  const firstRound = matches.map(m => m.key);
+  const finals = [];
+  for (const group of [2, 3]) {
+    const semifinals = [`${group}:2:0`, `${group}:2:1`];
+    semifinals.forEach((key, position) => {
+      matches.push({ key, group_no: group, round_no: 2, position, kind: "knockout", status: "pending",
+        source_a: firstRound[position * 2], source_b: firstRound[position * 2 + 1],
+        source_outcome: group === 2 ? "winner" : "loser" });
+    });
+    const final = { key: `${group}:3:0`, group_no: group, round_no: 3, position: 0, kind: "knockout",
+      status: "pending", source_a: semifinals[0], source_b: semifinals[1] };
+    matches.push(final);
+    finals.push(final.key);
+    if (c.third_place) matches.push({ ...final, key: `${group}:third`, position: 1, kind: "third_place", source_outcome: "loser" });
+  }
+  if (c.overall_final) matches.push({ key: "4:4:0", group_no: 4, round_no: 4, position: 0, kind: "knockout",
+    status: "pending", source_a: finals[0], source_b: finals[1] });
+  return matches;
+}
 function schedule(ms: Match[], c: TournamentConfig, start: number): number {
   const courts = c.courts.slice(0, c.max_parallel || c.courts.length);
   const available = courts.map(() => start),
@@ -125,9 +146,10 @@ function schedule(ms: Match[], c: TournamentConfig, start: number): number {
       a.position - b.position,
   )) {
     if (m.status === "bye") continue;
+    const group = c.format === "gold_silver" ? 0 : m.group_no;
     let ready = start;
     for (let r = 1; r < m.round_no; r++)
-      ready = Math.max(ready, rounds.get(`${m.group_no}:${r}`) || start);
+      ready = Math.max(ready, rounds.get(`${group}:${r}`) || start);
     for (const source of [m.source_a, m.source_b]) {
       const p = source ? byKey.get(source) : undefined;
       if (p?.scheduled_end)
@@ -144,9 +166,9 @@ function schedule(ms: Match[], c: TournamentConfig, start: number): number {
     m.scheduled_at = new Date(at).toISOString();
     m.scheduled_end = new Date(at + duration).toISOString();
     rounds.set(
-      `${m.group_no}:${m.round_no}`,
+      `${group}:${m.round_no}`,
       Math.max(
-        rounds.get(`${m.group_no}:${m.round_no}`) || start,
+        rounds.get(`${group}:${m.round_no}`) || start,
         at + duration,
       ),
     );
@@ -176,7 +198,7 @@ export function buildSchedulePreview(
   for (let g = 1; g <= c.group_count; g++) {
     const ids = teams.filter((t) => t.group_no === g).map((t) => t.id);
     ms.push(
-      ...(c.format === "knockout"
+      ...(c.format === "gold_silver" ? goldSilver(ids, c) : c.format === "knockout"
         ? knockout(ids, g, c.third_place)
         : roundRobin(ids, g)),
     );
@@ -216,7 +238,7 @@ export function buildSchedulePreview(
   };
 }
 
-export function personalDraw(teams: Team[], matches: Match[], userId?: string) {
+export function personalDraw(teams: Team[], matches: Match[], userId?: string, goldSilver = false) {
   const team = teams.find((t) => t.user_ids?.includes(userId || ""));
   if (!team) return null;
   const group = matches.filter((m) => m.group_no === team.group_no);
@@ -236,8 +258,10 @@ export function personalDraw(teams: Team[], matches: Match[], userId?: string) {
         : "循环组";
   const keys = new Set<string>();
   const path: Match[] = [];
-  const byKey = new Map(group.map((m) => [m.key, m]));
-  for (const m of group) {
+  const pathMatches = goldSilver ? matches : group;
+  const groupNo = goldSilver && first?.status === "completed" ? (first.winner_id === team.id ? 2 : 3) : team.group_no;
+  const byKey = new Map(pathMatches.map((m) => [m.key, m]));
+  for (const m of pathMatches) {
     let included = [m.team_a_id, m.team_b_id].includes(team.id);
     for (const source of [m.source_a, m.source_b]) {
       const parent = source ? byKey.get(source) : undefined;
@@ -254,10 +278,15 @@ export function personalDraw(teams: Team[], matches: Match[], userId?: string) {
       path.push(m);
     }
   }
-  return { team, half, matches: path };
+  return { team, groupNo, half, matches: path };
 }
-export function roundLabel(matches: Match[], m: Match): string {
+export function roundLabel(matches: Match[], m: Match, goldSilver = false): string {
   if (m.kind === "third_place") return "季军赛";
+  if (goldSilver) {
+    if (m.group_no === 1) return "首轮对阵";
+    if (m.group_no === 4) return "总决赛";
+    return m.round_no === 2 ? "半决赛" : "决赛";
+  }
   if (m.kind === "round_robin") return `第 ${m.round_no} 轮`;
   const max = Math.max(
     ...matches

@@ -9,7 +9,9 @@ defineProps<{ preview: SchedulePreview; config: TournamentConfig; registrations?
     ><text class="preview-title">赛程预览</text
     ><text class="preview-format">{{ formatNames[config.format] }}</text>
     <text class="explanation">{{
-      config.format === "knockout"
+      config.format === "gold_silver"
+        ? "首轮胜者进金组，败者进银组，两组各自淘汰并决出冠亚军。"
+        : config.format === "knockout"
         ? "每轮捉对对局，胜者晋级，逐轮决出冠军。"
         : config.format === "round_robin"
           ? "同组队伍互相交手，按积分确定组内排名。"
@@ -36,6 +38,7 @@ defineProps<{ preview: SchedulePreview; config: TournamentConfig; registrations?
       :matches="preview.matches"
       :registrations="registrations"
       :my-user-id="myUserId"
+      :gold-silver="config.format === 'gold_silver'"
       all-groups
     />
     <template v-if="preview.knockout_preview"

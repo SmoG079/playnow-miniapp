@@ -125,6 +125,57 @@ def resolve(matches):
     return matches
 
 
+def build_groups(groups, config):
+    if config.format == "gold_silver":
+        teams = groups[0]
+        if len(teams) != 8:
+            raise ValueError("金银组淘汰赛需要 8 位选手")
+        matches = knockout(teams)[:4]
+        first_round = [m["key"] for m in matches]
+        finals = []
+        for group, outcome in ((2, "winner"), (3, "loser")):
+            semifinals = [f"{group}:2:{position}" for position in range(2)]
+            for position, key in enumerate(semifinals):
+                matches.append(dict(key=key, group_no=group, round_no=2, position=position,
+                                    kind="knockout", source_a=first_round[2 * position],
+                                    source_b=first_round[2 * position + 1], source_outcome=outcome))
+            final = f"{group}:3:0"
+            finals.append(final)
+            matches.append(dict(key=final, group_no=group, round_no=3, position=0,
+                                kind="knockout", source_a=semifinals[0], source_b=semifinals[1]))
+            if config.third_place:
+                matches.append(dict(key=f"{group}:third", group_no=group, round_no=3, position=1,
+                                    kind="third_place", source_a=semifinals[0], source_b=semifinals[1],
+                                    source_outcome="loser"))
+        if config.overall_final:
+            matches.append(dict(key="4:4:0", group_no=4, round_no=4, position=0, kind="knockout",
+                                source_a=finals[0], source_b=finals[1]))
+        return resolve(matches)
+    matches = []
+    for group, teams in enumerate(groups, 1):
+        matches.extend(knockout(teams, group, config.third_place) if config.format == "knockout"
+                       else round_robin(teams, group))
+    return matches
+
+
+def gold_silver_results(matches):
+    ranks = []
+    champion = None
+    for match in matches:
+        if match["status"] != "completed":
+            continue
+        group = match["group_no"]
+        if group == 4:
+            champion = match["winner_id"]
+        elif group in (2, 3) and match["round_no"] == 3:
+            winner = match["winner_id"]
+            loser = match["team_b_id"] if winner == match["team_a_id"] else match["team_a_id"]
+            places = ((3, winner),) if match["kind"] == "third_place" else ((1, winner), (2, loser))
+            ranks.extend(dict(team_id=team, group_no=group, rank=rank, tie_unresolved=False)
+                         for rank, team in places)
+    return ranks, champion
+
+
 def build(teams, config, seed):
     rng = random.Random(seed)
     teams = list(teams)
@@ -132,15 +183,7 @@ def build(teams, config, seed):
     groups = [[] for _ in range(config.group_count)]
     for i, team in enumerate(teams):
         groups[i % len(groups)].append(team)
-    generator = knockout if config.format == "knockout" else round_robin
-    matches = []
-    for g, group in enumerate(groups, 1):
-        matches += (
-            generator(group, g, config.third_place)
-            if generator is knockout
-            else generator(group, g)
-        )
-    return groups, matches
+    return groups, build_groups(groups, config)
 
 
 def standings(teams, matches, tie_orders=None):
@@ -211,14 +254,15 @@ def schedule(matches, config, start):
             parent = by_key.get(m.get(f"source_{side}"))
             if parent and parent.get("scheduled_end"):
                 ready = max(ready, parent["scheduled_end"])
-        # A barrier per group/round prevents overlapping participant appearances
-        # without scanning every prior match for large round-robin draws.
+        # Keep rounds sequential within a group, or across all phases of a split draw.
+        group = 0 if config.format == "gold_silver" else m["group_no"]
+        ends = round_ends[group]
         ready = max(
             ready,
             max(
                 (
                     end
-                    for r, end in round_ends[m["group_no"]].items()
+                    for r, end in ends.items()
                     if r < m["round_no"]
                 ),
                 default=start,
@@ -229,7 +273,6 @@ def schedule(matches, config, start):
         m["scheduled_at"] = max(availability[court], ready)
         m["scheduled_end"] = m["scheduled_at"] + duration
         availability[court] = m["scheduled_end"]
-        ends = round_ends[m["group_no"]]
         ends[m["round_no"]] = max(ends.get(m["round_no"], start), m["scheduled_end"])
     return matches
 
@@ -268,7 +311,7 @@ def qualified_draw(qualifiers, origins, seed, third_place):
     return knockout(first + second, 1, third_place)
 
 
-def personal_position(teams, matches, user_id):
+def personal_position(teams, matches, user_id, gold_silver=False):
     team = next((t for t in teams if user_id in t.get("user_ids", [])), None)
     if not team:
         return None
@@ -283,6 +326,11 @@ def personal_position(teams, matches, user_id):
         None,
     )
     initial = [m for m in group if m["round_no"] == 1 and m["kind"] == "knockout"]
+    group_no = team["group_no"]
+    if gold_silver:
+        group = matches
+        if first and first["status"] == "completed":
+            group_no = 2 if first["winner_id"] == team["id"] else 3
     half = (
         ("上半区" if first["position"] < len(initial) / 2 else "下半区")
         if first and len(initial) > 1
@@ -309,7 +357,7 @@ def personal_position(teams, matches, user_id):
             path.append(m)
     return {
         "team_id": team["id"],
-        "group_no": team["group_no"],
+        "group_no": group_no,
         "half": half,
         "matches": path,
     }

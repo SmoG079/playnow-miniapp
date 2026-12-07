@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import {
   teamName,
+  tournamentGroupName,
   localTime,
   type Team,
   type Match,
@@ -19,6 +20,7 @@ const props = withDefaults(
     registrations?: Registration[];
     myUserId?: string;
     allGroups?: boolean;
+    goldSilver?: boolean;
   }>(),
   { registrations: () => [], allGroups: false },
 );
@@ -27,12 +29,14 @@ const groups = computed(() =>
   [...new Set(props.matches.map((m) => m.group_no))].sort((a, b) => a - b),
 );
 const mineInfo = computed(() =>
-  personalDraw(props.teams, props.matches, props.myUserId),
+  personalDraw(props.teams, props.matches, props.myUserId, props.goldSilver),
 );
 watch(
-  [groups, () => mineInfo.value?.team.group_no],
-  () => {
-    group.value = mineInfo.value?.team.group_no || groups.value[0] || 1;
+  [groups, () => mineInfo.value?.groupNo],
+  ([available, mineGroup], [, priorMine]) => {
+    if (!available.includes(group.value) || (mineGroup && mineGroup !== priorMine && group.value === (priorMine ?? 1))) {
+      group.value = mineGroup || available[0] || 1;
+    }
   },
   { immediate: true },
 );
@@ -53,17 +57,26 @@ function mine(id?: number | null) {
     .find((t) => t.id === id)
     ?.user_ids?.includes(props.myUserId || "");
 }
+function sourceLabel(match: Match, side: "a" | "b") {
+  const key = match[`source_${side}`];
+  if (!key) return "轮空";
+  const parent = props.matches.find(m => m.key === key);
+  if (!props.goldSilver || !parent || parent.group_no === match.group_no)
+    return match.source_outcome === "loser" ? "前置负者" : "前置胜者";
+  return match.group_no === 4 ? `${tournamentGroupName(parent.group_no, true)}冠军`
+    : `首轮第 ${parent.position + 1} 场${match.source_outcome === "loser" ? "败者" : "胜者"}`;
+}
 </script>
 <template>
   <view class="bracket">
     <view v-if="mineInfo" class="my-position"
       ><text
-        >我的签位：第 {{ mineInfo.team.group_no }} 组 ·
+        >我的签位：{{ tournamentGroupName(mineInfo.groupNo, goldSilver) }} ·
         {{ mineInfo.half }}</text
       ><wd-button
         size="small"
         variant="plain"
-        @click="group = mineInfo.team.group_no"
+        @click="group = mineInfo.groupNo"
         >定位我的分组</wd-button
       ></view
     >
@@ -74,14 +87,14 @@ function mine(id?: number | null) {
         size="small"
         :variant="g === group ? 'base' : 'plain'"
         @click="group = g"
-        >第 {{ g }} 组</wd-button
+        >{{ tournamentGroupName(g, goldSilver) }}</wd-button
       ></view
     >
     <text v-if="!matches.length" class="muted"
       >待管理员抽签，签位将在正式发布后显示</text
     >
     <view v-for="layout in layouts" :key="layout.group" class="group-section">
-      <text v-if="allGroups" class="group-badge">第 {{ layout.group }} 组</text>
+      <text v-if="allGroups" class="group-badge">{{ tournamentGroupName(layout.group, goldSilver) }}</text>
       <scroll-view scroll-x class="tree-scroll">
         <view class="round-labels" :style="{ width: layout.width + 'px' }"
           ><text v-for="r in layout.rounds" :key="r" class="round-title">{{
@@ -90,6 +103,7 @@ function mine(id?: number | null) {
               layout.nodes.find(
                 (n) => n.match.round_no === r && n.match.kind !== "third_place",
               )!.match,
+              goldSilver,
             )
           }}</text></view
         >
@@ -148,10 +162,7 @@ function mine(id?: number | null) {
               }"
               >{{ name(node.match.team_a_id)
               }}<text v-if="!node.match.team_a_id" class="source">{{
-                node.match.source_a
-                  ? " · 前置" +
-                    (node.match.source_outcome === "loser" ? "负者" : "胜者")
-                  : " · 轮空"
+                " · " + sourceLabel(node.match, "a")
               }}</text></view
             >
             <view
@@ -163,10 +174,7 @@ function mine(id?: number | null) {
               }"
               >{{ name(node.match.team_b_id)
               }}<text v-if="!node.match.team_b_id" class="source">{{
-                node.match.source_b
-                  ? " · 前置" +
-                    (node.match.source_outcome === "loser" ? "负者" : "胜者")
-                  : " · 轮空"
+                " · " + sourceLabel(node.match, "b")
               }}</text></view
             >
             <text class="match-footer"

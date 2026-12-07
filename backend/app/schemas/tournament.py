@@ -14,7 +14,7 @@ def utc(value: datetime) -> datetime:
 
 class TournamentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    format: Literal["knockout", "round_robin", "groups_knockout"] = "knockout"
+    format: Literal["knockout", "round_robin", "groups_knockout", "gold_silver"] = "knockout"
     discipline: Literal["singles", "doubles", "mixed"] = "singles"
     pairing: Literal["random", "fixed"] | None = None
     group_count: int = Field(1, ge=1, le=16)
@@ -23,6 +23,7 @@ class TournamentConfig(BaseModel):
     )
     match_minutes: int = Field(30, ge=5, le=300)
     third_place: bool = False
+    overall_final: bool = False
     allow_draw: bool = False
     max_parallel: int | None = Field(None, ge=1, le=16)
     qualifiers_per_group: int = Field(2, ge=1, le=8)
@@ -42,8 +43,12 @@ class TournamentConfig(BaseModel):
             set(self.courts)
         ) != len(self.courts):
             raise ValueError("场地名称必须非空且不重复（最多64字）")
-        if self.format == "knockout" and self.allow_draw:
+        if self.format in ("knockout", "gold_silver") and self.allow_draw:
             raise ValueError("淘汰赛不能允许平局")
+        if self.format == "gold_silver" and (self.discipline != "singles" or self.group_count != 1):
+            raise ValueError("金银组淘汰赛只支持单打，金银组按首轮结果生成")
+        if self.overall_final and self.format != "gold_silver":
+            raise ValueError("只有金银组淘汰赛可以增加总决赛")
         if self.format == "groups_knockout" and self.group_count < 2:
             raise ValueError("循环接淘汰至少需要两个小组")
         return self
@@ -126,6 +131,8 @@ class TournamentCreate(BaseModel):
         ):
             raise ValueError("截止时间不能晚于开赛时间")
         if self.config:
+            if self.config.format == "gold_silver" and self.max_participants != 8:
+                raise ValueError("金银组淘汰赛固定 8 人参赛")
             teams = self.max_participants
             if self.config.discipline != "singles":
                 if teams % 2:

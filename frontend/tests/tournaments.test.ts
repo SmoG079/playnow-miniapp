@@ -43,6 +43,28 @@ import {
 describe("local schedule preview and personal bracket", () => {
   const start = "2026-10-10T00:00:00Z",
     end = "2026-10-11T00:00:00Z";
+  it.each([[false, false, 10], [false, true, 11], [true, false, 12], [true, true, 13]])(
+    "previews gold and silver brackets (third place %s, overall final %s)",
+    (third_place, overall_final, total) => {
+      const c = { ...defaultConfig(), format: "gold_silver" as const, third_place, overall_final, courts: ["1", "2", "3"] };
+      expect(() => buildSchedulePreview(c, 6, start, end)).toThrow("固定 8 人");
+      const p = buildSchedulePreview(c, 8, start, end);
+      expect(p.total_matches).toBe(total);
+      const first = p.matches.filter(m => m.round_no === 1);
+      const semifinals = p.matches.filter(m => m.round_no === 2);
+      expect(first).toHaveLength(4);
+      expect(semifinals.map(m => m.source_outcome)).toEqual(["winner", "winner", "loser", "loser"]);
+      expect(semifinals.every(m => first.every(parent => m.scheduled_at! >= parent.scheduled_end!))).toBe(true);
+      expect(p.matches.filter(m => m.kind === "third_place").map(m => m.group_no)).toEqual(third_place ? [2, 3] : []);
+      expect(p.matches.filter(m => m.group_no === 4)).toHaveLength(overall_final ? 1 : 0);
+      p.teams[0].user_ids = ["player"];
+      first[0].status = "completed";
+      first[0].winner_id = first[0].team_b_id;
+      const path = personalDraw(p.teams, p.matches, "player", true)!;
+      expect(path.groupNo).toBe(3);
+      expect(path.matches.some(m => m.group_no === 2)).toBe(false);
+    },
+  );
   it.each([2, 6, 8, 16])(
     "generates %i entrants with no empty first-round match",
     (n) => {

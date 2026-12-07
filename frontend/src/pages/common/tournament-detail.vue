@@ -31,6 +31,7 @@ import TournamentSchedulePreview from "../../components/TournamentSchedulePrevie
 import {
   buildSchedulePreview,
   personalDraw,
+  roundLabel,
 } from "../../services/tournament-preview";
 import { request } from "../../services/api";
 import { SUPPORT_PHONE } from "../../config";
@@ -44,6 +45,7 @@ import {
   localTime,
   utcInput,
   teamName,
+  tournamentGroupName,
   formatNames,
   disciplineNames,
   type Tournament,
@@ -119,6 +121,7 @@ const myPosition = computed(() =>
       ? t.value.matches
       : t.value?.participant_preview?.matches || [],
     s.user?.id,
+    t.value?.config?.format === "gold_silver",
   ),
 );
 const registration = reactive({
@@ -203,6 +206,17 @@ const stateNames: Record<string, string> = {
   closed: "退款关闭",
 };
 const overallRanks = computed<Tournament["rankings"]>(() => t.value?.overall_rankings || []);
+const goldSilverRanks = computed(() => [2, 3].map(group => ({
+  group,
+  rows: (t.value?.rankings || []).filter(row => row.group_no === group)
+    .sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity)),
+})));
+function matchStage(match: Match) {
+  if (t.value?.config?.format !== "gold_silver") return `第 ${match.round_no} 轮`;
+  const label = roundLabel(t.value.matches, match, true);
+  return match.group_no === 2 || match.group_no === 3
+    ? tournamentGroupName(match.group_no, true) + label : label;
+}
 const rankingGroups = computed(() => {
   const event = t.value;
   if (!event) return [];
@@ -764,7 +778,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
         ><ActivityFacts :schedule="cardSchedule({start_time:t.start_time,end_time:t.end_time},'tournament').dateLabel + ' ' + cardSchedule({start_time:t.start_time,end_time:t.end_time},'tournament').timeLabel" :name="t.location_name || '地点名称待补充'" :address="t.address" :can-navigate="t.latitude != null && t.longitude != null" @navigate="uni.openLocation({latitude:Number(t.latitude),longitude:Number(t.longitude),name:t.location_name,address:t.address})" />
         <view v-if="myPosition" class="list-card"
           ><text class="strong"
-            >我的比赛：第 {{ myPosition.team.group_no }} 组 ·
+            >我的比赛：{{ tournamentGroupName(myPosition.groupNo, cfg?.format === 'gold_silver') }} ·
             {{ myPosition.half }}</text
           ><text class="muted">{{
             t.draw_version
@@ -786,7 +800,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
               ·
               {{ m.status === "bye" ? "轮空晋级" : m.score || "待比赛" }}</text
             ><text class="muted"
-              >第 {{ m.round_no }} 轮 · {{ localTime(m.scheduled_at) }} ·
+              >{{ matchStage(m) }} · {{ localTime(m.scheduled_at) }} ·
               {{ m.court || "待排场" }}</text
             ></view
           ><wd-button size="small" variant="plain" @click="tab = 'bracket'"
@@ -864,11 +878,23 @@ async function saveTieRanking(group: number, teamIds: number[]) {
                       []
                 "
                 :registrations="t.registrations"
+                :gold-silver="cfg?.format === 'gold_silver'"
                 :my-user-id="s.user?.id" /></view
           ></wd-tab>
           <wd-tab title="排名" name="ranking"
             ><view id="tournament-rankings" class="pane"
-              ><view v-if="overallRanks.length" class="overall-ranking">
+              ><template v-if="cfg?.format === 'gold_silver'">
+                <view v-if="t.overall_champion_id" class="split-champion">
+                  <text>总冠军</text><text>{{ name(t.overall_champion_id) }}</text>
+                </view>
+                <view v-for="section in goldSilverRanks" :key="section.group" class="split-ranking">
+                  <text class="split-ranking-title" :class="section.group === 2 ? 'gold' : 'silver'">{{ tournamentGroupName(section.group, true) }}</text>
+                  <text v-if="!section.rows.length" class="split-ranking-pending">组内决赛结束后公布排名</text>
+                  <view v-for="row in section.rows" :key="row.team_id" class="split-placing">
+                    <text class="placing-rank">{{ placeLabel(row.rank) }}</text><text class="placing-name">{{ name(row.team_id) }}</text>
+                  </view>
+                </view>
+              </template><view v-else-if="overallRanks.length" class="overall-ranking">
                 <text class="section-title">总排名</text>
                 <view v-for="r in overallRanks" :key="r.team_id" class="placing">
                   <text class="placing-rank">{{ placeLabel(r.rank) }}</text>
@@ -1123,7 +1149,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
             :key="m.key"
             class="list-card"
             ><text
-              >#{{ m.id }} · 第 {{ m.round_no }} 轮 ·
+              >#{{ m.id }} · {{ matchStage(m) }} ·
               {{ teamName(t.teams, m.team_a_id, t.registrations) }} vs
               {{ teamName(t.teams, m.team_b_id, t.registrations) }}</text
             ><text v-if="m.score">{{ m.score }}</text
@@ -1413,4 +1439,16 @@ async function saveTieRanking(group: number, teamIds: number[]) {
 .cancellation-note{display:block}
 .check-in-action{--wot-button-height-mini:38px}
 .cancel-registration-action{--wot-button-height-mini:32px}
+</style>
+
+<style scoped>
+.split-champion,.split-ranking{border:1px solid var(--playnow-card-border);border-radius:14px;overflow:hidden;margin-bottom:12px}
+.split-champion{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px;background:var(--playnow-brand-soft);color:var(--playnow-brand-deep);font-weight:650}
+.split-ranking{background:#fff}
+.split-ranking-title,.split-ranking-pending{display:block;padding:12px 14px}
+.split-ranking-title{font-weight:650}
+.split-ranking-title.gold{background:#fff4d7;color:#614509}
+.split-ranking-title.silver{background:#eaf0f5;color:#354b5d}
+.split-ranking-pending{color:var(--playnow-muted);font-size:13px}
+.split-placing{display:flex;gap:14px;align-items:center;padding:12px 14px;border-top:1px solid #edf1ee}
 </style>

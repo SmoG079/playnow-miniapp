@@ -4,6 +4,8 @@ import ChoiceSheet from "../../components/ChoiceSheet.vue";
 import ActivityPaymentSelect from "../../components/ActivityPaymentSelect.vue";
 import type { PaymentMethod } from "../../domain/activity-payment";
 import FieldHelp from "../../components/FieldHelp.vue";
+import InfoSheet from "../../components/InfoSheet.vue";
+import TournamentFormatGuide from "../../components/TournamentFormatGuide.vue";
 import { normalizedPrizes, type Prize } from "../../domain/prizes";
 import { reactive, ref, watch, computed, nextTick } from "vue";
 import { onLoad, onShow, onHide, onUnload } from "@dcloudio/uni-app";
@@ -19,6 +21,8 @@ import { useSession } from "../../stores/session";
 import {
   defaultConfig,
   formatNames,
+  formatDescriptions,
+  type TournamentFormat,
   disciplineNames,
   localTime,
   getTournament,
@@ -116,6 +120,33 @@ const fieldIssues = ref<TournamentFieldIssue[]>([]);
 const registrationCount = ref(0), previousCapacity = ref(0);
 let originalLocation: { city: string; address: string } | undefined;
 const lockDiscipline = ref(false), lockFee = ref(false);
+const formatGuide = ref(false), groupCountGuide = ref(false);
+const goldSilver = computed(() => cfg.format === "gold_silver");
+const groupCountNotes = {
+  knockout: "各组独立打淘汰赛，分别决出各组冠军。",
+  round_robin: "每组内部循环交手，按各组成绩分别排名。",
+  groups_knockout: "各组先打循环赛，再按「每组晋级队数」选出队伍，进入同一张淘汰签表。",
+  gold_silver: "",
+};
+const formatOptions = computed(() => (Object.keys(formatNames) as TournamentFormat[]).map(value => ({
+  value, label: formatNames[value], description: formatDescriptions[value],
+  disabled: value === "gold_silver" && ((lockDiscipline.value && cfg.discipline !== "singles")
+    || registrationCount.value > 8 || (registrationCount.value === 8 && previousCapacity.value !== 8)),
+})));
+function chooseFormat(value: string | number) {
+  if (cfg.format === value) return;
+  cfg.format = value as TournamentFormat;
+  cfg.allow_draw = false;
+  if (cfg.format === "gold_silver") {
+    cfg.discipline = "singles";
+    cfg.pairing = null;
+    cfg.group_count = 1;
+    cfg.overall_final = false;
+    form.max_participants = 8;
+  } else {
+    delete cfg.overall_final;
+  }
+}
 const teamSize = computed(() => cfg.discipline === "singles" ? 1 : 2);
 const teamCount = computed({
   get: () => String(form.max_participants / teamSize.value || ""),
@@ -288,7 +319,7 @@ function payload(previewOnly = false) {
   cfg.qualifiers_per_group = Number(cfg.qualifiers_per_group);
   cfg.max_parallel = cfg.max_parallel == null || String(cfg.max_parallel).trim() === "" ? null : Number(cfg.max_parallel);
   cfg.courts = form.courts.split("\n").map(x=>x.trim()).filter(Boolean);
-  if (cfg.format === "knockout") cfg.allow_draw = false;
+  if (cfg.format === "knockout" || goldSilver.value) cfg.allow_draw = false;
   const title = form.auto_title ? autoTitle.value : form.title.trim();
   const start = new Date(`${form.start_date}T${form.start}:00+08:00`), end = new Date(`${form.end_date}T${form.end}:00+08:00`);
   return {
@@ -423,8 +454,49 @@ async function save() {
         </view
       >
       <ChoiceSheet v-model="clubSheet" :options="clubActions.map((action,index)=>({label:action.name,value:index}))" :value="clubPurpose === 'host' ? clubIndex + 1 : clubIndex" :title="clubPurpose === 'host' ? '选择主办俱乐部' : '选择预订场地的俱乐部'" @select="selectClub({index:Number($event)})" />
+      <view class="creation-section"><view class="creation-heading">比赛设置</view
+      >
+      <ChoiceSelect :model-value="cfg.format" title="赛制" label="赛制 *" :options="formatOptions" @update:model-value="chooseFormat">
+        <template #default="{ value }">
+          <view class="format-field">
+            <view class="format-field-label">赛制 *
+              <button class="format-help" aria-label="查看赛制介绍" @click.stop="formatGuide = true"><text>?</text></button>
+            </view>
+            <view class="format-field-value">{{ value }}<view class="format-chevron" /></view>
+          </view>
+        </template>
+      </ChoiceSelect>
+      <ChoiceSelect :model-value="cfg.discipline" :disabled="lockDiscipline || goldSilver" title="比赛项目" label="比赛项目 *" :options="[
+        {value:'singles',label:disciplineNames.singles,description:'每队一人参加比赛。'},
+        {value:'doubles',label:disciplineNames.doubles,description:'每队两人，选择固定或随机搭档。'},
+        {value:'mixed',label:disciplineNames.mixed,description:'每队一男一女，选择固定或随机搭档。'}
+      ]" @update:model-value="cfg.discipline = $event as typeof cfg.discipline; cfg.pairing = null" />
+      <view v-if="cfg.discipline !== 'singles'" id="required-pairing">
+        <ChoiceSelect :model-value="cfg.pairing || ''" :disabled="lockDiscipline" title="搭档方式" label="搭档方式 *" :options="[
+          {value:'fixed',label:'固定搭档',description:'参与者选择队伍空位，自行与球友组队。'},
+          {value:'random',label:'随机搭档',description:'报名后由系统安排队伍。'}
+        ]" @update:model-value="cfg.pairing = $event as typeof cfg.pairing" />
+      </view>
+        <view class="field-label" id="required-level_required">NTRP 等级（选填）</view>
+        <wd-input v-model="form.level_required" :maxlength="32" placeholder="不限，或填写3.0、3.0-4.0" clearable />
+      <view class="field-label" id="required-max_participants">队伍数量 *</view><wd-input v-model="teamCount" type="number" :disabled="goldSilver" />
+      <text class="muted small">每队 {{ teamSize }} 人，共 {{ form.max_participants }} 个名额{{ registrationCount ? '，已有 ' + registrationCount + ' 人报名' : '' }}</text>
+      <ActivityPaymentSelect v-if="!lockFee" v-model="form.payment_method" :fee="Number(form.entry_fee)" />
+      <text v-else class="muted small">已有报名记录，报名费及付款方式已锁定。</text>
+      <view class="field-label"
+         id="required-entry_fee">报名费（每人） *<FieldHelp title="报名费用" content="免费比赛无需付款；付费比赛按每位参赛者收取，可选择组织者线下收款或微信线上支付。" /></view><wd-input v-model="form.entry_fee" type="digit" :disabled="lockFee" />
+      <template v-if="!goldSilver">
+        <view class="field-label" id="required-group_count">分组数量 *
+          <button class="format-help" aria-label="查看分组数量说明" @click="groupCountGuide = true"><text>?</text></button>
+        </view>
+        <wd-input v-model="cfg.group_count" type="number" />
+      </template><view
+        class="field-label"
+         id="required-courts">场地名称（每行一个） *</view><wd-textarea v-model="form.courts" /><view class="field-label"
+         id="required-match_minutes">每场预计分钟 *</view><wd-input v-model="cfg.match_minutes" type="number" />
+      </view>
       <view class="creation-section creation-collapse"><wd-collapse v-model="panels">
-        <wd-collapse-item name="prizes" :title="`奖项设置（选填） · ${normalizedPrizes(form.prizes).length} 条`">
+        <wd-collapse-item name="prizes" :border="false" :title="`奖项设置（选填） · ${normalizedPrizes(form.prizes).length} 条`">
           <view v-for="(prize,i) in form.prizes" :key="i" class="prize-editor">
             <wd-input v-model="prize.name" :maxlength="64" placeholder="奖项名称，例如冠军" />
             <wd-textarea v-model="prize.description" :maxlength="2000" show-word-limit placeholder="奖励说明，支持多行" custom-textarea-class="prize-textarea" />
@@ -434,7 +506,7 @@ async function save() {
         </wd-collapse-item>
       </wd-collapse></view>
       <view class="creation-section creation-collapse"><wd-collapse v-model="panels">
-        <wd-collapse-item name="details" title="更多基础信息 · 介绍、图片"
+        <wd-collapse-item name="details" :border="false" title="更多基础信息 · 介绍、图片"
           ><view id="details">
             <view class="field-label">赛事介绍<FieldHelp title="介绍模板" :content="placeholderHint" /></view
             ><wd-textarea v-model="form.description" />
@@ -466,40 +538,10 @@ async function save() {
           </view></wd-collapse-item
         >
       </wd-collapse></view>
-      <view class="creation-section"><view class="creation-heading">比赛设置</view
-      >
-      <ChoiceSelect :model-value="cfg.format" title="赛制" label="赛制 *" :options="[
-        {value:'knockout',label:formatNames.knockout,description:'胜者晋级，负者淘汰；适合紧凑赛程。'},
-        {value:'round_robin',label:formatNames.round_robin,description:'组内队伍循环交手，按成绩排名。'},
-        {value:'groups_knockout',label:formatNames.groups_knockout,description:'先进行小组循环赛，再由晋级队伍参加淘汰赛。'}
-      ]" @update:model-value="cfg.format = $event as typeof cfg.format; cfg.allow_draw = false" />
-      <ChoiceSelect :model-value="cfg.discipline" :disabled="lockDiscipline" title="比赛项目" label="比赛项目 *" :options="[
-        {value:'singles',label:disciplineNames.singles,description:'每队一人参加比赛。'},
-        {value:'doubles',label:disciplineNames.doubles,description:'每队两人，选择固定或随机搭档。'},
-        {value:'mixed',label:disciplineNames.mixed,description:'每队一男一女，选择固定或随机搭档。'}
-      ]" @update:model-value="cfg.discipline = $event as typeof cfg.discipline; cfg.pairing = null" />
-      <view v-if="cfg.discipline !== 'singles'" id="required-pairing">
-        <ChoiceSelect :model-value="cfg.pairing || ''" :disabled="lockDiscipline" title="搭档方式" label="搭档方式 *" :options="[
-          {value:'fixed',label:'固定搭档',description:'参与者选择队伍空位，自行与球友组队。'},
-          {value:'random',label:'随机搭档',description:'报名后由系统安排队伍。'}
-        ]" @update:model-value="cfg.pairing = $event as typeof cfg.pairing" />
-      </view>
-        <view class="field-label" id="required-level_required">NTRP 等级（选填）</view>
-        <wd-input v-model="form.level_required" :maxlength="32" placeholder="不限，或填写3.0、3.0-4.0" clearable />
-      <view class="field-label" id="required-max_participants">队伍数量 *</view><wd-input v-model="teamCount" type="number" />
-      <text class="muted small">每队 {{ teamSize }} 人，共 {{ form.max_participants }} 个名额{{ registrationCount ? '，已有 ' + registrationCount + ' 人报名' : '' }}</text>
-      <ActivityPaymentSelect v-if="!lockFee" v-model="form.payment_method" :fee="Number(form.entry_fee)" />
-      <text v-else class="muted small">已有报名记录，报名费及付款方式已锁定。</text>
-      <view class="field-label"
-         id="required-entry_fee">报名费（每人） *<FieldHelp title="报名费用" content="免费比赛无需付款；付费比赛按每位参赛者收取，可选择组织者线下收款或微信线上支付。" /></view><wd-input v-model="form.entry_fee" type="digit" :disabled="lockFee" />
-      <view class="field-label" id="required-group_count">分组数量 *</view><wd-input v-model="cfg.group_count" type="number" /><view
-        class="field-label"
-         id="required-courts">场地名称（每行一个） *</view><wd-textarea v-model="form.courts" /><view class="field-label"
-         id="required-match_minutes">每场预计分钟 *</view><wd-input v-model="cfg.match_minutes" type="number" />
-      </view>
       <view class="creation-section creation-collapse"><wd-collapse v-model="panels">
         <wd-collapse-item
           name="advanced"
+          :border="false"
           :title="
             '报名高级设置 · ' +
             (cfg.approval_required ? '需审核' : '免审核') +
@@ -528,13 +570,18 @@ async function save() {
               <view class="muted small">到达抽签开放时间后，参赛者无法自助取消或退款。</view>
             </view>
           </view>
-        ></wd-collapse-item>
-        <wd-collapse-item name="rules" title="赛制高级设置"
+        </wd-collapse-item>
+        <wd-collapse-item name="rules" :border="false" title="赛制高级设置"
           ><view id="rules">
             <view v-if="cfg.format !== 'round_robin'" class="switch-row"
-              ><view>季军赛</view><wd-switch v-model="cfg.third_place"
+              ><view class="setting-copy">季军赛<text v-if="goldSilver" class="setting-hint">金组和银组各安排一场季军赛。</text></view><wd-switch v-model="cfg.third_place"
             /></view>
-            <view v-if="cfg.format !== 'knockout'" class="switch-row"
+            <view v-if="goldSilver" class="switch-row">
+              <view class="setting-copy">增加总决赛<text class="setting-hint">金组冠军与银组冠军再打一场。</text></view>
+              <wd-switch v-model="cfg.overall_final" />
+            </view>
+            <text v-if="goldSilver" class="split-match-total">共 {{ 10 + (cfg.third_place ? 2 : 0) + (cfg.overall_final ? 1 : 0) }} 场</text>
+            <view v-if="cfg.format === 'round_robin' || cfg.format === 'groups_knockout'" class="switch-row"
               ><view>循环赛允许平局</view><wd-switch v-model="cfg.allow_draw"
             /></view>
             <view class="field-label" id="required-max_parallel">每轮最多同时场次（留空按场地数）</view><wd-input
@@ -567,6 +614,15 @@ async function save() {
         ><text class="draft-note">草稿保存在当前设备，退出后可继续填写</text></view
       >
     </view>
+    <TournamentFormatGuide v-model="formatGuide" :selected="cfg.format" />
+    <InfoSheet v-model="groupCountGuide" title="分组数量">
+      <text class="group-help-intro">填写比赛开始前要把参赛队伍分成几组。每组至少 2 队。</text>
+      <view class="group-example">
+        <text class="example-total">8 队分 2 组</text>
+        <view class="example-groups"><text>A 组 · 4 队</text><text>B 组 · 4 队</text></view>
+      </view>
+      <text class="group-help-intro">{{ groupCountNotes[cfg.format] }}</text>
+    </InfoSheet>
     <wd-popup
       v-model="previewVisible"
       position="bottom"
@@ -633,4 +689,24 @@ async function save() {
 
 <style scoped lang="scss">
 @use "../../styles/creation-form.scss";
+</style>
+
+<style scoped>
+.format-field { display:flex; align-items:center; justify-content:space-between; min-height:60px; border-bottom:1px solid #edf1ee; }
+.format-field-label,.format-field-value { display:flex; align-items:center; gap:8px; font-size:14px; }
+.format-field-label { color:#385444; font-weight:600; }
+.format-field-value { color:var(--playnow-text); }
+.format-chevron { width:7px; height:7px; margin-right:4px; border-top:1px solid #617268; border-right:1px solid #617268; transform:rotate(45deg); }
+.format-help { display:flex; align-items:center; justify-content:center; width:37px; height:44px; padding:0; margin:0 0 0 -3px; color:var(--playnow-brand); font-size:15px; font-weight:650; background:transparent; position:relative; z-index:1; }
+.format-help::after { border:0; }
+.format-help text { display:flex; align-items:center; justify-content:center; width:16px; height:16px; border:1px solid #9ebfaf; border-radius:50%; font-size:12px; line-height:16px; }
+#required-group_count .format-help { margin:-8px 0; }
+.group-help-intro { display:block; font-size:14px; line-height:23px; color:#42574b; }
+.group-example { margin:14px 0 12px; padding:11px; background:#f5f7f6; border:1px solid #e1e7e3; border-radius:12px; text-align:center; }
+.example-total { display:block; margin-bottom:8px; font-size:13px; font-weight:650; }
+.example-groups { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.example-groups text { padding:7px 3px; background:#fff; border:1px solid #d7e4dc; border-radius:7px; color:#385444; font-size:12px; }
+.switch-row > .setting-copy { display:block; }
+.setting-hint { display:block;margin-top:4px;font-size:12px;color:var(--playnow-muted); }
+.split-match-total { display:block;margin-bottom:10px;font-size:12px;font-weight:600;color:var(--playnow-brand); }
 </style>
