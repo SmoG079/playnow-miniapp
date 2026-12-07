@@ -133,6 +133,9 @@ async def test_stored_official_statistics_preserve_real_zero_and_null(db):
         headers = {'Authorization':'Bearer '+create_access_token('1')}
         data = (await client.get('/users/me/utr-record', headers=headers)).json()
         assert {key:data[key] for key in ('rating','matches_played','wins','losses','world_rank','age_group')} == dict(rating=3.4,matches_played=1,wins=0,losses=1,world_rank=329791,age_group='22–29')
+        admin.utr_rating = Decimal('0.00'); await db.commit()
+        data = (await client.get('/users/me/utr-record', headers=headers)).json()
+        assert data['rating'] is None and data['wins'] == 0
         stats.wins = None; stats.world_rank = None; await db.commit()
         data = (await client.get('/users/me/utr-record', headers=headers)).json()
         assert data['wins'] is None and data['world_rank'] is None
@@ -180,12 +183,19 @@ def test_invalid_source_payloads_cannot_silently_replace_values():
         "rank": {"value": 100, "label": "World Activity Rank: Ages 22-29"},
     }]}, 100, "World Activity Rank: Ages 22-29"),
 ])
-def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch, overview, rank, rank_label):
+@pytest.mark.parametrize(("official_rating", "rating", "rating_range"), [
+    (3.17, 3.17, None),
+    (0.0, None, "1.0–3.0"),
+    (None, None, "1.0–3.0"),
+])
+def test_live_profile_counts_results_instead_of_activity_matches(
+    monkeypatch, overview, rank, rank_label, official_rating, rating, rating_range,
+):
     from app.services.utr_website.client import UTR
 
     upstream = {
         "/v1/player/{player_id}/profile": {
-            "myUtrSingles": 3.17,
+            "myUtrSingles": official_rating,
             "utrRange": {"minUtr": 1.0, "maxUtr": 3.0},
             "resultCountsSingles": [{"key": 2026, "value": 5}],
             "resultCountsDoubles": [{"key": 2025, "value": 2}],
@@ -198,7 +208,7 @@ def test_live_profile_counts_results_instead_of_activity_matches(monkeypatch, ov
         client._account = {"player_id": 1, "member_id": 2}
         monkeypatch.setattr(client, "_read_player", upstream.__getitem__)
         assert client.get_profile() == {
-            "player_id": 1, "member_id": 2, "rating": 3.17, "rating_range": None,
+            "player_id": 1, "member_id": 2, "rating": rating, "rating_range": rating_range,
             "played": 7, "won": 3, "lost": 4,
             "activity_rank": rank, "activity_rank_label": rank_label,
         }
@@ -243,13 +253,13 @@ async def test_missing_utr_names_can_be_filled_independently(db, monkeypatch):
     assert (await db.get(UtrConnection, "2")).player_name is None
 
 
-@pytest.mark.parametrize(("utr_range", "rating", "rating_range"), [
-    ({"minUtr": 1.0, "maxUtr": 3.0}, None, "1.0–3.0"),
-    ({"minUtr": 2.25, "maxUtr": 4.0}, None, "2.25–4.0"),
-    (None, 0.0, None),
-    ({"minUtr": 3.0, "maxUtr": 1.0}, 0.0, None),
+@pytest.mark.parametrize(("utr_range", "rating_range"), [
+    ({"minUtr": 1.0, "maxUtr": 3.0}, "1.0–3.0"),
+    ({"minUtr": 2.25, "maxUtr": 4.0}, "2.25–4.0"),
+    (None, None),
+    ({"minUtr": 3.0, "maxUtr": 1.0}, None),
 ])
-def test_new_utr_profile_can_sync_zero_matches_without_activity_overview(monkeypatch, utr_range, rating, rating_range):
+def test_new_utr_profile_can_sync_zero_matches_without_activity_overview(monkeypatch, utr_range, rating_range):
     from app.services.utr_website.client import UTR
 
     upstream = {
@@ -263,6 +273,6 @@ def test_new_utr_profile_can_sync_zero_matches_without_activity_overview(monkeyp
         client._account = {"player_id": 1, "member_id": 2}
         monkeypatch.setattr(client, "_read_player", upstream.__getitem__)
         result = client.get_profile()
-    assert (result["rating"], result["played"], result["won"], result["lost"]) == (rating, 0, 0, 0)
+    assert (result["rating"], result["played"], result["won"], result["lost"]) == (None, 0, 0, 0)
     assert result["rating_range"] == rating_range
     assert result["activity_rank"] is None and result["activity_rank_label"] is None

@@ -319,6 +319,8 @@ class UTR(RegistrationMixin):
         rating = profile["myUtrSingles"]
         if rating is not None and (type(rating) not in (float, int) or not math.isfinite(rating)):
             raise UTRError("UTR 球员档案的 myUtrSingles 不是有效数值")
+        if rating == 0:
+            rating = None
 
         # The activity overview covers a different set of matches than the player profile.
         played = won = lost = 0
@@ -360,13 +362,12 @@ class UTR(RegistrationMixin):
             raise UTRError("UTR 活跃度概览未返回有效的网球排名") from None
         rating_range = None
         utr_range = profile.get("utrRange")
-        if played == 0 and rating in (None, 0) and isinstance(utr_range, dict):
+        if rating is None and isinstance(utr_range, dict):
             lower, upper = utr_range.get("minUtr"), utr_range.get("maxUtr")
             if all(type(value) in (int, float) for value in (lower, upper)) and 0 < lower < upper <= 99.99:
                 endpoints = [f"{value:.2f}".removesuffix("0") for value in (lower, upper)]
                 if endpoints[0] != endpoints[1]:
                     rating_range = "–".join(endpoints)
-                    rating = None
         return {**self._account, "rating": rating, "rating_range": rating_range, "played": played, "won": won, "lost": lost,
                 "activity_rank": rank_value, "activity_rank_label": rank_label}
 

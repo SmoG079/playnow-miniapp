@@ -40,7 +40,7 @@ async def my_utr_record(current_user: User = Depends(get_utr_record_user), db: A
     stats = await db.get(UserUtrRecord, current_user.id)
     return UserUtrRecordResponse(
         nickname=current_user.nickname, avatar_url=current_user.avatar_url,
-        ntrp_level=current_user.ntrp_level, rating=current_user.utr_rating,
+        ntrp_level=current_user.ntrp_level, rating=current_user.utr_rating or None,
         rating_range=stats.rating_range if stats else None,
         utr_synced_at=stats.utr_synced_at if stats else None,
         **{key: getattr(stats, key, None) for key in ("matches_played", "wins", "losses", "world_rank", "age_group")},
