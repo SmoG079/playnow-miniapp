@@ -176,13 +176,39 @@ async def test_gold_silver_draw_persists_both_paths_and_group_placements(db, thi
 
 
 @pytest.mark.asyncio
-async def test_gold_silver_draw_requires_eight_confirmed_players(db):
-    tid, owner = await event(db, 8, TournamentConfig(format="gold_silver"))
-    for uid in range(2, 9):
+async def test_gold_silver_doubles_allow_seven_teams_and_keep_byes_after_adjustment(db):
+    config = TournamentConfig(format="gold_silver", discipline="doubles", pairing="random",
+                              third_place=True, overall_final=True)
+    tid, owner = await event(db, 16, config)
+    for uid in range(2, 16):
         await register(db, tid, str(uid))
     await api.close_registration(tid, owner, db)
-    with pytest.raises(HTTPException, match="8 位已确认"):
-        await draw_at_cutoff(tid, DrawCommand(idempotency_key="need-eight-players"), owner, db)
+    await draw_at_cutoff(tid, DrawCommand(idempotency_key="seven-doubles-teams"), owner, db)
+    detail = await api.get_tournament(tid, owner, db)
+    assert len(detail["teams"]) == 7 and all(len(team["user_ids"]) == 2 for team in detail["teams"])
+    positions = detail["draw_positions"]
+    empty = next(seat for seat in positions if seat["team_id"] is None)
+    positions[1]["team_id"], empty["team_id"] = None, positions[1]["team_id"]
+    await api.adjust_draw(tid, DrawAdjustCommand(
+        expected_version=1, idempotency_key="move-opening-bye", reason="调整首轮轮空对位", positions=positions,
+    ), owner, db)
+    await api.publish_draw(tid, VersionCommand(expected_version=2), owner, db)
+    detail = await api.get_tournament(tid, owner, db)
+    bye, = [m for m in detail["matches"] if m["round_no"] == 1 and m["status"] == "bye"]
+    assert bye["position"] == 0
+    assert all(bye["key"] not in (m["source_a"], m["source_b"])
+               for m in detail["matches"] if m["group_no"] == 3)
+    assert [m["group_no"] for m in detail["matches"] if m["kind"] == "third_place"] == [2]
+    assert all(m["court"] is None for m in detail["matches"] if m["kind"] == "advance")
+    for _ in range(10):
+        detail = await api.get_tournament(tid, owner, db)
+        match = next(m for m in detail["matches"] if m["status"] == "pending" and m["team_a_id"] and m["team_b_id"])
+        await api.record_result(tid, match["id"], ResultCommand(
+            expected_version=2, winner_id=match["team_a_id"], score="6:2",
+        ), owner, db)
+    await api.finish(tid, VersionCommand(expected_version=2), owner, db)
+    detail = await api.get_tournament(tid, None, db)
+    assert {(r["group_no"], r["rank"]) for r in detail["rankings"]} == {(2, 1), (2, 2), (2, 3), (3, 1), (3, 2)}
 
 
 @pytest.mark.asyncio

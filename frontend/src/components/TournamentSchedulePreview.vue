@@ -10,7 +10,7 @@ defineProps<{ preview: SchedulePreview; config: TournamentConfig; registrations?
     ><text class="preview-format">{{ formatNames[config.format] }}</text>
     <text class="explanation">{{
       config.format === "gold_silver"
-        ? "首轮胜者进金组，败者进银组，两组各自淘汰并决出冠亚军。"
+        ? "首轮胜者和轮空队伍进金组，败者进银组，两组各自淘汰。"
         : config.format === "knockout"
         ? "每轮捉对对局，胜者晋级，逐轮决出冠军。"
         : config.format === "round_robin"

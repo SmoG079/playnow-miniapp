@@ -125,32 +125,52 @@ def resolve(matches):
     return matches
 
 
+def gold_silver_draw(opening_pairs, config):
+    matches = [
+        dict(key=f"1:1:{i}", group_no=1, round_no=1, position=i, kind="knockout",
+             team_a_id=a, team_b_id=b)
+        for i, (a, b) in enumerate(opening_pairs)
+    ]
+    finalists = []
+    for group, outcome in ((2, "winner"), (3, "loser")):
+        feeders = [m["key"] for m in matches if m["group_no"] == 1
+                   and (outcome == "winner" or (m["team_a_id"] is not None and m["team_b_id"] is not None))]
+        if len(feeders) == 1:
+            # A one-team group can advance without scheduling a fictitious match.
+            final_key = f"{group}:advance"
+            matches.append(dict(key=final_key, group_no=group, round_no=2, position=0,
+                                kind="advance", source_a=feeders[0], source_outcome=outcome))
+        else:
+            half_size = 1 << ((len(feeders) - 1).bit_length() - 1)
+            paired = 2 * (len(feeders) - half_size)
+            seeds = feeders[:paired:2] + feeders[paired:] + feeders[1:paired:2]
+            bracket = knockout(seeds, group, config.third_place and len(feeders) >= 4)
+            final_key = next(m["key"] for m in reversed(bracket) if m["kind"] == "knockout")
+            for m in bracket:
+                if m["round_no"] == 1:
+                    m["source_a"] = m.pop("team_a_id")
+                    m["source_b"] = m.pop("team_b_id")
+                    m["source_outcome"] = outcome
+                    if not m["source_a"] or not m["source_b"]:
+                        m["kind"] = "advance"
+                m["round_no"] += 1
+                m["status"] = "pending"
+            matches.extend(bracket)
+        finalists.append(final_key)
+    if config.overall_final:
+        round_no = max(m["round_no"] for m in matches if m["kind"] != "advance") + 1
+        matches.append(dict(key=f"4:{round_no}:0", group_no=4, round_no=round_no, position=0,
+                            kind="knockout", source_a=finalists[0], source_b=finalists[1]))
+    return resolve(matches)
+
+
 def build_groups(groups, config):
     if config.format == "gold_silver":
         teams = groups[0]
-        if len(teams) != 8:
-            raise ValueError("金银组淘汰赛需要 8 位选手")
-        matches = knockout(teams)[:4]
-        first_round = [m["key"] for m in matches]
-        finals = []
-        for group, outcome in ((2, "winner"), (3, "loser")):
-            semifinals = [f"{group}:2:{position}" for position in range(2)]
-            for position, key in enumerate(semifinals):
-                matches.append(dict(key=key, group_no=group, round_no=2, position=position,
-                                    kind="knockout", source_a=first_round[2 * position],
-                                    source_b=first_round[2 * position + 1], source_outcome=outcome))
-            final = f"{group}:3:0"
-            finals.append(final)
-            matches.append(dict(key=final, group_no=group, round_no=3, position=0,
-                                kind="knockout", source_a=semifinals[0], source_b=semifinals[1]))
-            if config.third_place:
-                matches.append(dict(key=f"{group}:third", group_no=group, round_no=3, position=1,
-                                    kind="third_place", source_a=semifinals[0], source_b=semifinals[1],
-                                    source_outcome="loser"))
-        if config.overall_final:
-            matches.append(dict(key="4:4:0", group_no=4, round_no=4, position=0, kind="knockout",
-                                source_a=finals[0], source_b=finals[1]))
-        return resolve(matches)
+        if len(teams) < 2:
+            raise ValueError("至少需要两支已完成报名的队伍")
+        middle = (len(teams) + 1) // 2
+        return gold_silver_draw(zip(teams[:middle], [*teams[middle:], None]), config)
     matches = []
     for group, teams in enumerate(groups, 1):
         matches.extend(knockout(teams, group, config.third_place) if config.format == "knockout"
@@ -160,19 +180,22 @@ def build_groups(groups, config):
 
 def gold_silver_results(matches):
     ranks = []
-    champion = None
-    for match in matches:
-        if match["status"] != "completed":
-            continue
-        group = match["group_no"]
-        if group == 4:
-            champion = match["winner_id"]
-        elif group in (2, 3) and match["round_no"] == 3:
-            winner = match["winner_id"]
-            loser = match["team_b_id"] if winner == match["team_a_id"] else match["team_a_id"]
-            places = ((3, winner),) if match["kind"] == "third_place" else ((1, winner), (2, loser))
-            ranks.extend(dict(team_id=team, group_no=group, rank=rank, tie_unresolved=False)
-                         for rank, team in places)
+    for group in (2, 3):
+        rounds = [m for m in matches if m["group_no"] == group and m["kind"] != "third_place"]
+        if rounds:
+            final = max(rounds, key=lambda m: m["round_no"])
+            winner = final["winner_id"]
+            if final["status"] in ("completed", "bye") and winner:
+                ranks.append(dict(team_id=winner, group_no=group, rank=1, tie_unresolved=False))
+                loser = final.get("team_b_id") if winner == final.get("team_a_id") else final.get("team_a_id")
+                if loser:
+                    ranks.append(dict(team_id=loser, group_no=group, rank=2, tie_unresolved=False))
+        third = next((m for m in matches if m["group_no"] == group and m["kind"] == "third_place"
+                      and m["status"] == "completed"), None)
+        if third:
+            ranks.append(dict(team_id=third["winner_id"], group_no=group, rank=3, tie_unresolved=False))
+    champion = next((m["winner_id"] for m in matches if m["group_no"] == 4
+                     and m["status"] == "completed"), None)
     return ranks, champion
 
 
@@ -247,7 +270,7 @@ def schedule(matches, config, start):
         matches, key=lambda m: (m["round_no"], m["group_no"], m["position"])
     )
     for m in ordered:
-        if m.get("status") == "bye":
+        if m.get("status") == "bye" or m["kind"] == "advance":
             continue
         ready = start
         for side in ("a", "b"):
@@ -329,7 +352,7 @@ def personal_position(teams, matches, user_id, gold_silver=False):
     group_no = team["group_no"]
     if gold_silver:
         group = matches
-        if first and first["status"] == "completed":
+        if first and first["status"] in ("completed", "bye"):
             group_no = 2 if first["winner_id"] == team["id"] else 3
     half = (
         ("上半区" if first["position"] < len(initial) / 2 else "下半区")
@@ -354,7 +377,8 @@ def personal_position(teams, matches, user_id, gold_silver=False):
                     included = True
         if included:
             possible.add(m["key"])
-            path.append(m)
+            if m["kind"] != "advance":
+                path.append(m)
     return {
         "team_id": team["id"],
         "group_no": group_no,

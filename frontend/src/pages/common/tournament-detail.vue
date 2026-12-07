@@ -1145,7 +1145,7 @@ async function saveTieRanking(group: number, teamIds: number[]) {
             ></view
           >
           <view
-            v-for="m in t.matches.filter((x) => x.status !== 'bye')"
+            v-for="m in t.matches.filter((x) => x.status !== 'bye' && x.kind !== 'advance')"
             :key="m.key"
             class="list-card"
             ><text

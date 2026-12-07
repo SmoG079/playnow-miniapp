@@ -4,6 +4,7 @@ import {
   validateConfig,
   localTime,
   teamName,
+  goldSilverMatchCount,
 } from "../src/services/tournaments";
 describe("tournament configuration and display", () => {
   it("validates people versus teams and qualifiers", () => {
@@ -47,7 +48,6 @@ describe("local schedule preview and personal bracket", () => {
     "previews gold and silver brackets (third place %s, overall final %s)",
     (third_place, overall_final, total) => {
       const c = { ...defaultConfig(), format: "gold_silver" as const, third_place, overall_final, courts: ["1", "2", "3"] };
-      expect(() => buildSchedulePreview(c, 6, start, end)).toThrow("固定 8 人");
       const p = buildSchedulePreview(c, 8, start, end);
       expect(p.total_matches).toBe(total);
       const first = p.matches.filter(m => m.round_no === 1);
@@ -65,6 +65,18 @@ describe("local schedule preview and personal bracket", () => {
       expect(path.matches.some(m => m.group_no === 2)).toBe(false);
     },
   );
+  it.each([2, 3, 4, 5, 7, 9, 12, 31, 64])("supports %i mixed doubles teams with accurate match totals", count => {
+    const c = { ...defaultConfig(), format: "gold_silver" as const, discipline: "mixed" as const, pairing: "random" as const,
+      third_place: true, overall_final: true, courts: ["1", "2"] };
+    expect(validateConfig(c, count * 2)).toBeUndefined();
+    const p = buildSchedulePreview(c, count * 2, start, end);
+    expect(p.total_matches).toBe(goldSilverMatchCount(count, true, true));
+    const first = p.matches.filter(m => m.round_no === 1);
+    expect(first.filter(m => m.status === "bye")).toHaveLength(count % 2);
+    expect(p.matches.filter(m => m.kind === "advance").some(m => m.scheduled_at)).toBe(false);
+    expect(p.matches.filter(m => m.kind === "third_place").map(m => m.group_no))
+      .toEqual([2, 3].filter(group => (group === 2 ? Math.ceil(count / 2) : Math.floor(count / 2)) >= 4));
+  });
   it.each([2, 6, 8, 16])(
     "generates %i entrants with no empty first-round match",
     (n) => {

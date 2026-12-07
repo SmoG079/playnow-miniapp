@@ -149,6 +149,8 @@ function sourceLabel(match: Match, side: "a" | "b") {
             <text class="match-label">{{
               node.match.kind === "third_place"
                 ? "季军赛"
+                : node.match.kind === "advance"
+                  ? "轮空签位"
                 : node.match.id
                   ? "场次 #" + node.match.id
                   : "对阵 " + (node.match.position + 1)
@@ -181,7 +183,7 @@ function sourceLabel(match: Match, side: "a" | "b") {
               >{{
                 node.match.status === "bye"
                   ? "轮空晋级"
-                  : node.match.score || "待比赛"
+                  : node.match.kind === "advance" ? "待确定晋级队伍" : node.match.score || "待比赛"
               }}{{ node.match.is_draw ? " · 平局" : ""
               }}{{ node.match.walkover ? " · 弃权" : "" }}</text
             >

@@ -28,11 +28,18 @@ export const formatDescriptions: Record<TournamentFormat, string> = {
   knockout: "每轮胜者晋级，直到决出冠军。",
   round_robin: "同组队伍循环交手，按成绩排名。",
   groups_knockout: "先打小组循环赛，各组排名靠前的队伍进入淘汰赛。",
-  gold_silver: "8 人先打 4 场。胜者进金组，败者进银组，两组各自决出冠亚军。",
+  gold_silver: "首轮胜者进金组，败者进银组。轮空队伍进入金组，两组各自进行淘汰赛。",
 };
 const goldSilverGroupNames = ["首轮", "金组", "银组", "总决赛"];
 export function tournamentGroupName(group: number, goldSilver = false): string {
   return (goldSilver ? goldSilverGroupNames[group - 1] : undefined) ?? `第 ${group} 组`;
+}
+export function goldSilverMatchCount(teams: number, thirdPlace = false, overallFinal = false): number | null {
+  if (!Number.isInteger(teams) || teams < 2) return null;
+  const silver = Math.floor(teams / 2);
+  const gold = teams - silver;
+  const bronze = thirdPlace ? Number(gold >= 4) + Number(silver >= 4) : 0;
+  return silver + teams - 2 + bronze + Number(overallFinal);
 }
 export const disciplineNames = {
   singles: "单打",
@@ -247,8 +254,8 @@ export function validateConfig(
 ): string | undefined {
   if (!Number.isInteger(people) || people < 2 || people > 128)
     return "人数须为 2–128 的整数";
-  if (c.format === "gold_silver" && (people !== 8 || c.discipline !== "singles" || c.group_count !== 1))
-    return "金银组淘汰赛固定 8 人单打，金银组按首轮结果生成";
+  if (c.format === "gold_silver" && c.group_count !== 1)
+    return "金银组按首轮结果生成，无需预先分组";
   if (c.discipline !== "singles" && people % 2) return "双打人数必须为偶数";
   const teams = people / (c.discipline === "singles" ? 1 : 2);
   if (

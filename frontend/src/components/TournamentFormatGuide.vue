@@ -20,15 +20,15 @@ watch(open, value => { if (value) active.value = props.selected; });
         <text class="format-name">{{ activeFormat.label }}</text>
         <text class="format-copy">{{ activeFormat.description }}</text>
       </view>
-      <view v-if="active === 'gold_silver'" class="diagram split" aria-label="八人首轮后分金组和银组淘汰">
-        <view class="diagram-start"><text>首轮</text><text class="node-note">8 人 · 4 场</text></view>
+      <view v-if="active === 'gold_silver'" class="diagram split" aria-label="首轮后分金组和银组淘汰">
+        <view class="diagram-start"><text>首轮</text><text class="node-note">按实际报名队伍抽签</text></view>
         <view class="split-lines"><view /><view /></view>
         <view class="diagram-columns">
-          <view class="diagram-node gold"><text class="node-source">首轮 4 位胜者</text><text class="node-title">金组</text><text class="node-note">半决赛 → 决赛</text></view>
-          <view class="diagram-node silver"><text class="node-source">首轮 4 位败者</text><text class="node-title">银组</text><text class="node-note">半决赛 → 决赛</text></view>
+          <view class="diagram-node gold"><text class="node-source">首轮胜者及轮空队伍</text><text class="node-title">金组</text><text class="node-note">组内淘汰赛</text></view>
+          <view class="diagram-node silver"><text class="node-source">首轮败者</text><text class="node-title">银组</text><text class="node-note">组内淘汰赛</text></view>
         </view>
         <view class="diagram-outcomes"><text>金组冠亚军</text><text>银组冠亚军</text></view>
-        <text class="bronze-caption">若开启季军赛，两组各加一场。</text>
+        <text class="bronze-caption">开启季军赛后，满 4 队的组各加一场。</text>
         <view class="overall-preview"><text class="overall-caption">可选总决赛</text><text>金组冠军 vs 银组冠军</text></view>
       </view>
       <view v-else-if="active === 'knockout'" class="diagram">

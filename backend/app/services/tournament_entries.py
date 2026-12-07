@@ -161,8 +161,6 @@ def ready(t, entry_teams, registrations, eligible):
         result.append(dict(entry_team_id=team.id, group_no=team.group_no,
                            user_ids=[r.user_id for r in members]))
     cfg = TournamentConfig.model_validate(t.config)
-    if cfg.format == "gold_silver" and len(result) != 8:
-        raise ValueError("金银组淘汰赛需要 8 位已确认报名的选手才能抽签")
     if any(sum(x["group_no"] == g for x in result) < 2 for g in range(1, cfg.group_count + 1)):
         raise ValueError("每组至少需要两支已完成报名的队伍")
     return result

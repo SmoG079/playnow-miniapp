@@ -359,13 +359,13 @@ async def preview(
             for i in ids
         ],
         matches=matches,
-        total_matches=sum(m.get("status") != "bye" for m in matches)
+        total_matches=sum(m.get("status") != "bye" and m["kind"] != "advance" for m in matches)
         + (
             sum(m.get("status") != "bye" for m in knockout_preview["matches"])
             if knockout_preview
             else 0
         ),
-        rounds=max(m["round_no"] for m in matches)
+        rounds=max(m["round_no"] for m in matches if m["kind"] != "advance")
         + (
             max(m["round_no"] for m in knockout_preview["matches"])
             if knockout_preview
@@ -1566,7 +1566,7 @@ async def schedule_match(
     d, ms = await editable(db, t, req, user)
     cfg = life.config(t)
     m = next((m for m in ms if m.id == match_id), None)
-    if not m or m.status != "pending":
+    if not m or m.status != "pending" or m.kind == "advance":
         raise HTTPException(422, "只有待进行的场次可以排场")
     if req.court not in cfg.courts:
         raise HTTPException(422, "请选择本赛事配置中的场地")
@@ -1806,8 +1806,12 @@ async def adjust_draw(ident: int, req: DrawAdjustCommand,
         for uid in team["user_ids"]:
             db.add(TournamentTeamMember(draw_id=new.id,team_id=clone.id,user_id=uid))
     new.snapshot = dict(snapshot, positions=[dict(s, team_id=mapping.get(s["team_id"])) for s in positions])
-    rebuilt=adjustment.rebuild(rows, positions, mapping, knockout)
     cfg=life.config(t)
+    if cfg.format == "gold_silver":
+        seats = [mapping.get(seat["team_id"]) for seat in positions]
+        rebuilt = engine.gold_silver_draw(zip(seats[::2], seats[1::2]), cfg)
+    else:
+        rebuilt = adjustment.rebuild(rows, positions, mapping, knockout)
     # Keep the current stage's starting point, including completed prior stages.
     start=max(t.start_time, life.now(), min((m["scheduled_at"] for m in rows if m.get("scheduled_at")),default=t.start_time))
     if d.stage == "knockout" and snapshot.get("source_version"):

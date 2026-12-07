@@ -4,6 +4,31 @@ from app.schemas.tournament import TournamentConfig, TournamentCreate
 from app.services import tournament_engine as e
 
 
+@pytest.mark.parametrize("count", [2, 3, 4, 5, 7, 8, 9, 12, 17, 128])
+def test_gold_silver_varied_fields_advance_each_team_without_fictitious_matches(count):
+    cfg = TournamentConfig(format="gold_silver", third_place=True, overall_final=True)
+    _, matches = e.build(range(1, count + 1), cfg, "demo")
+    e.schedule(matches, cfg, datetime(2026, 12, 7))
+    openings = [m for m in matches if m["round_no"] == 1]
+    assert len(openings) == (count + 1) // 2
+    assert sum(m["status"] == "bye" for m in openings) == count % 2
+    assert all(not m.get("scheduled_at") for m in matches if m["kind"] == "advance")
+    for match in matches:
+        if match["status"] == "pending":
+            assert match["team_a_id"] and match["team_b_id"], match
+            match.update(status="completed", winner_id=match["team_a_id"])
+            e.resolve(matches)
+    gold = {m["winner_id"] for m in openings}
+    silver = set(range(1, count + 1)) - gold
+    ranks, champion = e.gold_silver_results(matches)
+    assert all(r["team_id"] in (gold if r["group_no"] == 2 else silver) for r in ranks)
+    assert champion in gold
+    assert len(ranks) == sum(min(len(group), 2) + (len(group) >= 4) for group in (gold, silver))
+    assert sum(m["status"] == "completed" for m in matches) == (
+        count // 2 + count - 2 + (len(gold) >= 4) + (len(silver) >= 4) + 1
+    )
+
+
 @pytest.mark.parametrize("count", [2, 3, 4, 5, 6, 7, 8, 16, 31, 64])
 def test_knockout_byes_and_advancement(count):
     matches = e.knockout(list(range(1, count + 1)), third_place=True)

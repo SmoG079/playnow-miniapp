@@ -22,6 +22,7 @@ import {
   defaultConfig,
   formatNames,
   formatDescriptions,
+  goldSilverMatchCount,
   type TournamentFormat,
   disciplineNames,
   localTime,
@@ -122,6 +123,7 @@ let originalLocation: { city: string; address: string } | undefined;
 const lockDiscipline = ref(false), lockFee = ref(false);
 const formatGuide = ref(false), groupCountGuide = ref(false);
 const goldSilver = computed(() => cfg.format === "gold_silver");
+const splitMatchTotal = computed(() => goldSilverMatchCount(Number(teamCount.value), cfg.third_place, cfg.overall_final));
 const groupCountNotes = {
   knockout: "各组独立打淘汰赛，分别决出各组冠军。",
   round_robin: "每组内部循环交手，按各组成绩分别排名。",
@@ -130,19 +132,14 @@ const groupCountNotes = {
 };
 const formatOptions = computed(() => (Object.keys(formatNames) as TournamentFormat[]).map(value => ({
   value, label: formatNames[value], description: formatDescriptions[value],
-  disabled: value === "gold_silver" && ((lockDiscipline.value && cfg.discipline !== "singles")
-    || registrationCount.value > 8 || (registrationCount.value === 8 && previousCapacity.value !== 8)),
 })));
 function chooseFormat(value: string | number) {
   if (cfg.format === value) return;
   cfg.format = value as TournamentFormat;
   cfg.allow_draw = false;
   if (cfg.format === "gold_silver") {
-    cfg.discipline = "singles";
-    cfg.pairing = null;
     cfg.group_count = 1;
     cfg.overall_final = false;
-    form.max_participants = 8;
   } else {
     delete cfg.overall_final;
   }
@@ -466,7 +463,7 @@ async function save() {
           </view>
         </template>
       </ChoiceSelect>
-      <ChoiceSelect :model-value="cfg.discipline" :disabled="lockDiscipline || goldSilver" title="比赛项目" label="比赛项目 *" :options="[
+      <ChoiceSelect :model-value="cfg.discipline" :disabled="lockDiscipline" title="比赛项目" label="比赛项目 *" :options="[
         {value:'singles',label:disciplineNames.singles,description:'每队一人参加比赛。'},
         {value:'doubles',label:disciplineNames.doubles,description:'每队两人，选择固定或随机搭档。'},
         {value:'mixed',label:disciplineNames.mixed,description:'每队一男一女，选择固定或随机搭档。'}
@@ -479,7 +476,7 @@ async function save() {
       </view>
         <view class="field-label" id="required-level_required">NTRP 等级（选填）</view>
         <wd-input v-model="form.level_required" :maxlength="32" placeholder="不限，或填写3.0、3.0-4.0" clearable />
-      <view class="field-label" id="required-max_participants">队伍数量 *</view><wd-input v-model="teamCount" type="number" :disabled="goldSilver" />
+      <view class="field-label" id="required-max_participants">队伍数量 *</view><wd-input v-model="teamCount" type="number" />
       <text class="muted small">每队 {{ teamSize }} 人，共 {{ form.max_participants }} 个名额{{ registrationCount ? '，已有 ' + registrationCount + ' 人报名' : '' }}</text>
       <ActivityPaymentSelect v-if="!lockFee" v-model="form.payment_method" :fee="Number(form.entry_fee)" />
       <text v-else class="muted small">已有报名记录，报名费及付款方式已锁定。</text>
@@ -574,13 +571,13 @@ async function save() {
         <wd-collapse-item name="rules" :border="false" title="赛制高级设置"
           ><view id="rules">
             <view v-if="cfg.format !== 'round_robin'" class="switch-row"
-              ><view class="setting-copy">季军赛<text v-if="goldSilver" class="setting-hint">金组和银组各安排一场季军赛。</text></view><wd-switch v-model="cfg.third_place"
+              ><view class="setting-copy">季军赛<text v-if="goldSilver" class="setting-hint">组内满 4 队时，安排该组的季军赛。</text></view><wd-switch v-model="cfg.third_place"
             /></view>
             <view v-if="goldSilver" class="switch-row">
               <view class="setting-copy">增加总决赛<text class="setting-hint">金组冠军与银组冠军再打一场。</text></view>
               <wd-switch v-model="cfg.overall_final" />
             </view>
-            <text v-if="goldSilver" class="split-match-total">共 {{ 10 + (cfg.third_place ? 2 : 0) + (cfg.overall_final ? 1 : 0) }} 场</text>
+            <text v-if="goldSilver && splitMatchTotal !== null" class="split-match-total">共 {{ splitMatchTotal }} 场</text>
             <view v-if="cfg.format === 'round_robin' || cfg.format === 'groups_knockout'" class="switch-row"
               ><view>循环赛允许平局</view><wd-switch v-model="cfg.allow_draw"
             /></view>

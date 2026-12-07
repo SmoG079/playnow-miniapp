@@ -112,24 +112,51 @@ function roundRobin(ids: number[], group: number): Match[] {
   return ms;
 }
 function goldSilver(ids: number[], c: TournamentConfig): Match[] {
-  const matches = knockout(ids, 1, false).slice(0, 4);
-  const firstRound = matches.map(m => m.key);
-  const finals = [];
+  const middle = Math.ceil(ids.length / 2);
+  const first = ids.slice(0, middle).map<Match>((a, position) => {
+    const b = ids[middle + position];
+    return { key: `1:1:${position}`, group_no: 1, round_no: 1, position, kind: "knockout",
+      status: b ? "pending" : "bye", team_a_id: a, team_b_id: b, winner_id: b ? null : a };
+  });
+  const matches = [...first];
+  const finals: string[] = [];
   for (const group of [2, 3]) {
-    const semifinals = [`${group}:2:0`, `${group}:2:1`];
-    semifinals.forEach((key, position) => {
-      matches.push({ key, group_no: group, round_no: 2, position, kind: "knockout", status: "pending",
-        source_a: firstRound[position * 2], source_b: firstRound[position * 2 + 1],
-        source_outcome: group === 2 ? "winner" : "loser" });
-    });
-    const final = { key: `${group}:3:0`, group_no: group, round_no: 3, position: 0, kind: "knockout",
-      status: "pending", source_a: semifinals[0], source_b: semifinals[1] };
-    matches.push(final);
+    const source_outcome = group === 2 ? "winner" : "loser";
+    const feeders = first.filter(m => group === 2 || m.team_b_id).map(m => m.key);
+    if (feeders.length === 1) {
+      const key = `${group}:advance`;
+      matches.push({ key, group_no: group, round_no: 2, position: 0, kind: "advance",
+        status: "pending", source_a: feeders[0], source_outcome });
+      finals.push(key);
+      continue;
+    }
+    const halfSize = 2 ** (Math.ceil(Math.log2(feeders.length)) - 1);
+    const paired = 2 * (feeders.length - halfSize);
+    const firstSides = feeders.filter((_, i) => i >= paired || i % 2 === 0);
+    const secondSides = feeders.filter((_, i) => i < paired && i % 2 === 1);
+    const seeds = [...firstSides, ...secondSides];
+    const bracket = knockout(seeds.map((_, i) => i + 1), group, c.third_place && feeders.length >= 4);
+    const last = bracket[bracket.length - 1];
+    const final = last.kind === "third_place" ? bracket[bracket.length - 2] : last;
     finals.push(final.key);
-    if (c.third_place) matches.push({ ...final, key: `${group}:third`, position: 1, kind: "third_place", source_outcome: "loser" });
+    for (const m of bracket) {
+      if (m.round_no === 1) {
+        m.source_a = m.team_a_id ? seeds[m.team_a_id - 1] : null;
+        m.source_b = m.team_b_id ? seeds[m.team_b_id - 1] : null;
+        m.source_outcome = source_outcome;
+        if (!m.source_a || !m.source_b) m.kind = "advance";
+      }
+      m.team_a_id = m.team_b_id = m.winner_id = null;
+      m.round_no++;
+      m.status = "pending";
+    }
+    matches.push(...bracket);
   }
-  if (c.overall_final) matches.push({ key: "4:4:0", group_no: 4, round_no: 4, position: 0, kind: "knockout",
-    status: "pending", source_a: finals[0], source_b: finals[1] });
+  if (c.overall_final) {
+    const round_no = Math.max(...matches.filter(m => m.kind !== "advance").map(m => m.round_no)) + 1;
+    matches.push({ key: `4:${round_no}:0`, group_no: 4, round_no, position: 0, kind: "knockout",
+      status: "pending", source_a: finals[0], source_b: finals[1] });
+  }
   return matches;
 }
 function schedule(ms: Match[], c: TournamentConfig, start: number): number {
@@ -145,7 +172,7 @@ function schedule(ms: Match[], c: TournamentConfig, start: number): number {
       a.group_no - b.group_no ||
       a.position - b.position,
   )) {
-    if (m.status === "bye") continue;
+    if (m.status === "bye" || m.kind === "advance") continue;
     const group = c.format === "gold_silver" ? 0 : m.group_no;
     let ready = start;
     for (let r = 1; r < m.round_no; r++)
@@ -227,10 +254,10 @@ export function buildSchedulePreview(
     matches: ms,
     knockout_preview: playoff,
     total_matches: [...ms, ...(playoff?.matches || [])].filter(
-      (m) => m.status !== "bye",
+      (m) => m.status !== "bye" && m.kind !== "advance",
     ).length,
     rounds:
-      Math.max(...ms.map((m) => m.round_no)) +
+      Math.max(...ms.filter(m => m.kind !== "advance").map(m => m.round_no)) +
       (playoff ? Math.max(...playoff.matches.map((m) => m.round_no)) : 0),
     estimated_minutes: Math.ceil((finish - start) / 60000),
     overflows: finish > end,
@@ -259,7 +286,7 @@ export function personalDraw(teams: Team[], matches: Match[], userId?: string, g
   const keys = new Set<string>();
   const path: Match[] = [];
   const pathMatches = goldSilver ? matches : group;
-  const groupNo = goldSilver && first?.status === "completed" ? (first.winner_id === team.id ? 2 : 3) : team.group_no;
+  const groupNo = goldSilver && first && ["completed", "bye"].includes(first.status) ? (first.winner_id === team.id ? 2 : 3) : team.group_no;
   const byKey = new Map(pathMatches.map((m) => [m.key, m]));
   for (const m of pathMatches) {
     let included = [m.team_a_id, m.team_b_id].includes(team.id);
@@ -275,7 +302,7 @@ export function personalDraw(teams: Team[], matches: Match[], userId?: string, g
     }
     if (included) {
       keys.add(m.key);
-      path.push(m);
+      if (m.kind !== "advance") path.push(m);
     }
   }
   return { team, groupNo, half, matches: path };
@@ -285,7 +312,6 @@ export function roundLabel(matches: Match[], m: Match, goldSilver = false): stri
   if (goldSilver) {
     if (m.group_no === 1) return "首轮对阵";
     if (m.group_no === 4) return "总决赛";
-    return m.round_no === 2 ? "半决赛" : "决赛";
   }
   if (m.kind === "round_robin") return `第 ${m.round_no} 轮`;
   const max = Math.max(
@@ -293,6 +319,7 @@ export function roundLabel(matches: Match[], m: Match, goldSilver = false): stri
       .filter((x) => x.kind === "knockout" && x.group_no === m.group_no)
       .map((x) => x.round_no),
   );
+  if (goldSilver && max === -Infinity) return "轮空晋级";
   const left = max - m.round_no;
   return left === 0
     ? "决赛"
